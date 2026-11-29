@@ -7,6 +7,8 @@ Responsibilities:
 - Assign deterministic/stable UUID event IDs for idempotent upsert.
 - Persist sanitized events in a bounded local SQLite spool to survive ingest outages.
 - Keep source IPs only until delivery or 24 hours, whichever comes first.
+- Add country / ASN / AS organization from local DB-IP Lite databases (#113),
+  updated only through signed URLs that ingest hands out.
 - Ship signed HTTPS batches with exponential backoff and retry metrics.
 """
 
@@ -29,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from geoip import GeoipStore
+
 EVENT_NAMESPACE_UUID = uuid.UUID("7f3d56f8-3d1d-4d0e-942c-0df9b7489f41")
 SPOOL_MAX_AGE_SECONDS = 24 * 60 * 60
 SPOOL_ALERT_RATIO = 0.70
@@ -46,6 +50,10 @@ OPENCANARY_EARLIEST_START = "2024-01-01T00:00:00Z"  # ingest's lower bound
 OPENCANARY_ATTEMPT_WINDOW_SECONDS = 120
 PROC_NET_MAX_BYTES = 4 * 1024 * 1024
 TCP_LISTEN_STATE = "0A"
+# Accepted-batch responses are small JSON; a newer-database offer adds two URLs.
+RESPONSE_MAX_BYTES = 64 * 1024
+# Event fields added by local enrichment (#113).
+ENRICHMENT_KEYS = ("src_country", "src_asn", "src_as_org", "enrichment")
 def _iso_seconds(value: str) -> str:
     """Normalize an ISO UTC timestamp to 'YYYY-MM-DDTHH:MM:SSZ' (ingest format)."""
     parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -108,6 +116,9 @@ class ShipperConfig:
     expected_listen_ports: tuple[int, ...] = ()
     # Host-namespace socket tables; world-readable, so no extra privilege.
     proc_net_tcp_paths: tuple[Path, ...] = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
+    # Local enrichment databases (#113). None disables enrichment and the
+    # sensor_status.geoip report.
+    geoip_dir: Path | None = None
 
 
 @dataclass
@@ -129,6 +140,11 @@ class ShipperMetrics:
     lifecycle_messages: int = 0
     # Overload reports the ingest rejected (dropped so reporting continues).
     overload_reports_rejected: int = 0
+    # Events that got country / ASN labels before spooling (#113).
+    events_enriched: int = 0
+    # Single events resent without labels after a 400 (an ingest that
+    # predates #113), so they were not dropped.
+    enrichment_stripped: int = 0
 
 
 def validate_ingest_url(url: str) -> str:
@@ -501,6 +517,11 @@ class EventShipper:
         # Same, for host_health alone (#32): an ingest that predates it rejects
         # only that block, and the rest of sensor_status must keep flowing.
         self._host_health_disabled_until = 0.0
+        # Same, for the geoip report (#113).
+        self._geoip_disabled_until = 0.0
+        self.geoip: GeoipStore | None = (
+            GeoipStore(config.geoip_dir, config.ingest_url) if config.geoip_dir is not None else None
+        )
         # Latest collector counters read: (started_at, rejected, deadline_cut,
         # the file's updated_at). The pending overload is what ingest has not
         # acknowledged yet. Both persist in the spool database, so a shipper
@@ -575,6 +596,8 @@ class EventShipper:
             if not normalized:
                 self.metrics.dropped_invalid += 1
                 continue
+            if self.geoip is not None and self.geoip.enrich(normalized):
+                self.metrics.events_enriched += 1
             queued = self.spool.enqueue(normalized)
             if queued is True:
                 self.metrics.enqueued += 1
@@ -926,6 +949,8 @@ class EventShipper:
                 status["patch_last_success_at"] = self._read_patch_last_success_at()
             if time.monotonic() >= self._host_health_disabled_until:
                 status["host_health"] = self._host_health()
+            if self.geoip is not None and time.monotonic() >= self._geoip_disabled_until:
+                status["geoip"] = self.geoip.status()
             collector_block = self._collector_status()
             if collector_block is not None:
                 status["http_collector"] = collector_block
@@ -934,23 +959,29 @@ class EventShipper:
         result = self._send_body(events, status, now_sec)
         if result[0] == "ok" and status is not None and "http_collector" in status:
             self._acknowledge_overload(status["http_collector"])
-        if result[0] == "permanent_400" and status is not None and "host_health" in status:
-            # Find out whether host_health alone caused the 400 before any
-            # other part of the status (undelivered overload counters) is
-            # given up.
-            without_health = {k: v for k, v in status.items() if k != "host_health"}
-            narrowed = self._send_body(events, without_health or None, now_sec)
+        # Blocks newer than sensor_status itself: an ingest that predates one
+        # rejects only that block. Find out which one caused the 400 before
+        # any other part of the status (undelivered overload counters) is
+        # given up.
+        for key, attr, label in (
+            ("geoip", "_geoip_disabled_until", "geoip"),
+            ("host_health", "_host_health_disabled_until", "host health"),
+        ):
+            if not (result[0] == "permanent_400" and status is not None and key in status):
+                continue
+            without = {k: v for k, v in status.items() if k != key}
+            narrowed = self._send_body(events, without or None, now_sec)
             if narrowed[0] == "ok":
-                self._host_health_disabled_until = time.monotonic() + STATUS_REJECT_BACKOFF_SECONDS
-                sys.stderr.write("ingest rejected host_health; host health reporting paused for 1 hour\n")
-                if "http_collector" in without_health:
-                    self._acknowledge_overload(without_health["http_collector"])
+                setattr(self, attr, time.monotonic() + STATUS_REJECT_BACKOFF_SECONDS)
+                sys.stderr.write(f"ingest rejected {key}; {label} reporting paused for 1 hour\n")
+                if "http_collector" in without:
+                    self._acknowledge_overload(without["http_collector"])
                 return narrowed
-            if narrowed[0] != "permanent_400" or not without_health:
+            if narrowed[0] != "permanent_400" or not without:
                 # Transient, or an event-level 400 with no other status left:
                 # the normal retry and poison-pill paths take over.
                 return narrowed
-            status = without_health
+            status = without
             result = narrowed
         if result[0] == "permanent_400" and status is not None:
             # Never let the optional status block turn real events into poison
@@ -1013,6 +1044,8 @@ class EventShipper:
                 req, timeout=self.config.http_timeout_seconds
             ) as resp:
                 if 200 <= resp.status < 300:
+                    if status is not None and "geoip" in status and self.geoip is not None:
+                        self._note_geoip_offer(resp)
                     return ("ok", resp.status, None)
                 return ("transient", resp.status, None)
         except urllib.error.HTTPError as exc:
@@ -1030,6 +1063,22 @@ class EventShipper:
             return ("transient", exc.code, retry_after)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return (f"network:{type(exc).__name__}", None, None)
+
+    def _note_geoip_offer(self, resp: Any) -> None:
+        """Read a newer-database offer from an accepted response (#113)."""
+        try:
+            raw = resp.read(RESPONSE_MAX_BYTES + 1)
+            if len(raw) > RESPONSE_MAX_BYTES:
+                return
+            body = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(body, dict) and "geoip_update" in body and self.geoip is not None:
+            self.geoip.note_offer(body["geoip_update"])
+
+    def update_geoip(self) -> bool:
+        """Install a pending database offer, outside the send path."""
+        return self.geoip.update_if_offered() if self.geoip is not None else False
 
     def flush_once(self, now_sec: int | None = None) -> bool:
         """Attempt to send one signed batch (or periodic heartbeat when idle)."""
@@ -1081,6 +1130,16 @@ class EventShipper:
         # Isolate permanent HTTP 400 poison-pill events so valid events are not blocked
         if outcome == "permanent_400":
             if len(batch) == 1:
+                bare = self._resend_without_labels(events[0], now_sec)
+                if bare is not None and bare[0] == "ok":
+                    self.spool.delete_seqs(seqs)
+                    self.metrics.batches_sent += 1
+                    self.metrics.events_delivered += 1
+                    return True
+                if bare is not None and bare[0] != "permanent_400":
+                    # Transient: keep the event and retry later.
+                    self._record_failure(f"http_{bare[1]}" if bare[1] else bare[0], bare[2])
+                    return False
                 self.spool.delete_seqs(seqs)
                 self.metrics.dropped_invalid += 1
                 self.metrics.last_error = "http_400_dropped"
@@ -1098,8 +1157,17 @@ class EventShipper:
                     )
                     progressed = True
                 elif sub_outcome == "permanent_400":
-                    self.spool.delete_seqs([seq])
-                    self.metrics.dropped_invalid += 1
+                    bare = self._resend_without_labels(ev, now_sec)
+                    if bare is not None and bare[0] == "ok":
+                        self.spool.delete_seqs([seq])
+                        self.metrics.batches_sent += 1
+                        self.metrics.events_delivered += 1
+                    elif bare is not None and bare[0] != "permanent_400":
+                        self._record_failure(f"http_{bare[1]}" if bare[1] else bare[0], bare[2])
+                        return False
+                    else:
+                        self.spool.delete_seqs([seq])
+                        self.metrics.dropped_invalid += 1
                     progressed = True
                 else:
                     self._record_failure(
@@ -1116,6 +1184,23 @@ class EventShipper:
         err_label = f"http_{status_code}" if status_code is not None else outcome
         self._record_failure(err_label, retry_after)
         return False
+
+    def _resend_without_labels(
+        self, event: dict[str, Any], now_sec: int | None
+    ) -> tuple[str, int | None, float | None] | None:
+        """Last try for a rejected event that carries enrichment labels.
+
+        An ingest that predates #113 rejects the label fields; the observation
+        itself is still valid, so send it once without them before it is
+        dropped as a poison pill. None when the event has no labels.
+        """
+        if not any(k in event for k in ENRICHMENT_KEYS):
+            return None
+        bare = {k: v for k, v in event.items() if k not in ENRICHMENT_KEYS}
+        result = self._send_events([bare], now_sec)
+        if result[0] == "ok":
+            self.metrics.enrichment_stripped += 1
+        return result
 
     def _record_failure(self, err: str, retry_after: float | None = None) -> None:
         self.metrics.batches_failed += 1
@@ -1181,6 +1266,19 @@ class EventShipper:
             "overload_window_clamped": self.metrics.overload_window_clamped,
             "overload_reports_rejected": self.metrics.overload_reports_rejected,
             "lifecycle_messages": self.metrics.lifecycle_messages,
+            "events_enriched": self.metrics.events_enriched,
+            "enrichment_stripped": self.metrics.enrichment_stripped,
+            **(
+                {
+                    "geoip_version": self.geoip.version,
+                    "geoip_updates": self.geoip.updates,
+                    "geoip_update_failures": self.geoip.update_failures,
+                    "geoip_offers_rejected": self.geoip.offers_rejected,
+                    "geoip_last_error": self.geoip.last_error,
+                }
+                if self.geoip is not None
+                else {}
+            ),
         }
 
     def ingest_jsonl_file(self, path: Path, max_bytes: int = 1024 * 1024) -> int:
@@ -1307,6 +1405,10 @@ def main() -> None:
             if item.strip()
         ),
         expected_listen_ports=tuple(expected_ports),
+        # Empty disables local enrichment (#113).
+        geoip_dir=Path(os.environ.get("SHIPPER_GEOIP_DIR", "/var/lib/attackarium/geoip"))
+        if os.environ.get("SHIPPER_GEOIP_DIR", "x") != ""
+        else None,
     )
     metrics_path = Path(
         os.environ.get("SHIPPER_METRICS_PATH", "/var/lib/attackarium/shipper-metrics.json")
@@ -1317,6 +1419,7 @@ def main() -> None:
             for path in sources:
                 shipper.ingest_jsonl_file(path)
             shipper.flush_once()
+            shipper.update_geoip()
             shipper.note_spool_pressure()
             shipper.write_metrics(metrics_path)
             delay = shipper.next_backoff_seconds()

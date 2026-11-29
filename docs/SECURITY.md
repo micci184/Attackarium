@@ -7,6 +7,14 @@ including JSON, URLs, headers, SQL strings, protocol banners, HTTP bodies, and a
 Assume attackers may attempt remote code execution against the decoy itself, denial of service,
 outbound pivoting, secret theft, and log-poisoning/prompt injection.
 
+The shipper also parses one third-party file type: the DB-IP Lite databases
+used for source labels (#113, ADR-029). They arrive only from the ingest host
+through short-lived signed URLs (redirects refused), must match the announced
+size and two SHA-256 values from ingest, and pass structural and known-lookup
+checks before use. The reader is dependency-free and bounds-checked, and the
+file is data only (nothing in it is executed or fetched). An attacker controls
+only which address is looked up, never the file.
+
 ## Hard deployment gates
 
 1. **Provider policy & AWS EC2 host (formally selected):** Sensor hosting uses **AWS EC2**
