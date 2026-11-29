@@ -492,7 +492,8 @@ Storage pressure checks (no extra monitoring service; sensor has no DB password)
 1. **Local spool (> 70% alert):** The shipper writes
    `/var/lib/attackarium/shipper-metrics.json`. `spool_alert` becomes `true` at
    70% of the local cap, and the same warning is logged to
-   `journalctl -u attackarium-shipper` at most every five minutes.
+   `journalctl -u attackarium-shipper` at most every five minutes. The ratio
+   is also reported over ingest and alerts in Slack ("Sensor spool filling up").
 2. **Database budget (> 70% / 350 MB alert):** From an operator machine with
    Supabase CLI access, check database size:
 
@@ -521,6 +522,29 @@ it stays active (state in the operator-only `public.ops_alert_state` table):
 | Database storage high | Database size >= 70% of `OPS_DB_QUOTA_MB` (default 500 MB) |
 | Sensor OS updates not current | No successful automatic update in the last 3 days (ADR-027) |
 | No active sensors | No sensor is marked active |
+| Sensor host health not reported | A sensor sends heartbeats but no host health for more than 60 min (shipper predates #32, or ingest rejects `sensor_status`) |
+| Sensor spool filling up | Local spool >= 70% of its cap (same threshold as the shipper's journal warning) |
+| OpenCanary restarted | OpenCanary logged a start in the last 60 min (resolves on its own; expected after a patch window or reboot) |
+| Decoy service down | An expected TCP port has no listener, or an OpenCanary module failed at the last start |
+
+The last four come from the shipper's host health report (#32), sent with
+every signed batch and heartbeat and stored in operator-only `sensors`
+columns. Spool usage is the shipper's own ratio. OpenCanary starts come from
+its own `Canary running!!!` log line (logtype 1001), and "Failed to ..." lines
+before it count as failed modules. Listeners are read from `/proc/net/tcp` and
+`/proc/net/tcp6`, which need no extra privilege; the expected ports are
+`SHIPPER_EXPECTED_LISTEN_PORTS` (default `21,22,23,80,3306,6379`, add `443`
+when the HTTPS collector is enabled, empty disables the check). Spool and
+listener alerts are judged only on a report less than 60 min old from a
+sensor with a fresh heartbeat: a silent sensor is "Sensor heartbeat missing"
+instead. A spool that fills while ingest is unreachable is reported with the
+first batch that gets through.
+
+Rollout order for a change to the host health report: migration, then the
+`ingest` function, then the `ops-alerts` function, then the shipper. A shipper
+that sends `host_health` to an older ingest gets a 400, resends the batch
+without `sensor_status`, and pauses status reporting for one hour, so events
+are never lost.
 
 The "Operator alerts (Slack)" GitHub workflow is a **watchdog only** (hourly
 schedule and manual runs): it posts "Alert runner not running" when the Edge
@@ -603,8 +627,8 @@ SIEM or Lambda required in MVP):
 1. **Sensor heartbeat loss (> 15 min):** Automatically recorded as a coverage
    gap in `sensor_status_events` by `sync_sensor_coverage_gaps()` and surfaced
    as `stale` / `inactive` on `/sensors` and in `get_observation_summary`.
-2. **Local spool > 70%:** `spool_alert: true` in shipper metrics and
-   `journalctl -u attackarium-shipper`.
+2. **Local spool > 70%:** Slack "Sensor spool filling up" (#32), plus
+   `spool_alert: true` in shipper metrics and `journalctl -u attackarium-shipper`.
 3. **Database quota > 70% (350 MB of 500 MB):** Verified via
    `pg_database_size(current_database())` and Supabase Dashboard → Database
    usage.

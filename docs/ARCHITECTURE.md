@@ -75,6 +75,10 @@ URLs, follow redirects, or pass payloads to a shell.
    (`decoy_max_conns_per_source`) never reach the collector: they undercount a
    single heavy source (whose first connections are still recorded) and are
    visible only in the `nftables` rule counter, not in coverage.
+   `sensor_status.host_health` (#32) carries spool usage, OpenCanary's latest
+   start, its starts in 24 hours and failed modules, and expected TCP ports
+   with no listener. It is recorded best effort (`record_sensor_host_health`,
+   operator-only columns, never in public views) and drives the Slack alerts.
 5. Background jobs roll up hourly/daily aggregates, record observed patterns and
    sensor coverage gaps, enforce configurable retention on detailed records, and
    (Phase 2) enrich events with deterministic rules and CVE/KEV/EPSS context.

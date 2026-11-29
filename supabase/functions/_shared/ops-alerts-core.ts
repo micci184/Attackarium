@@ -31,6 +31,13 @@ export interface SensorHealthRow {
   is_active: boolean;
   last_heartbeat_at: string | null;
   last_patch_success_at: string | null;
+  /** Host health (#32). Absent or null until the shipper reports it. */
+  host_health_reported_at?: string | null;
+  spool_utilization?: number | null;
+  opencanary_last_start_at?: string | null;
+  opencanary_starts_24h?: number | null;
+  opencanary_failed_modules?: number | null;
+  decoy_ports_missing?: number[] | null;
 }
 
 export interface AlertState {
@@ -45,6 +52,10 @@ export type AlertKey =
   | "heartbeat_stale"
   | "db_storage"
   | "patch_freshness"
+  | "host_health_missing"
+  | "spool_pressure"
+  | "opencanary_restarted"
+  | "decoy_down"
   | "edge_runner_stale";
 
 /**
@@ -67,12 +78,21 @@ export interface AlertOptions {
   heartbeatStaleMinutes: number;
   dbQuotaBytes: number;
   dbWarnRatio: number;
+  /** Host health reports ride on every batch (at least every 5 minutes). */
+  hostHealthStaleMinutes: number;
+  /** Matches the shipper's local journal warning (SPOOL_ALERT_RATIO). */
+  spoolWarnRatio: number;
+  /** An OpenCanary start within this window is reported once, then resolves. */
+  restartWindowMinutes: number;
 }
 
 export const DEFAULT_OPTIONS: Omit<AlertOptions, "nowMs"> = {
   heartbeatStaleMinutes: 20,
   dbQuotaBytes: 500 * 1024 * 1024, // Supabase Free plan database size
   dbWarnRatio: 0.7, // docs/RUNBOOK.md operational alerts: 350 MB of 500 MB
+  hostHealthStaleMinutes: 60,
+  spoolWarnRatio: 0.7,
+  restartWindowMinutes: 60,
 };
 
 /** Unrounded age in milliseconds; round only for display. */
@@ -138,6 +158,88 @@ export function evaluateAlerts(
         : `All ${active.length} active sensor(s) are current on OS updates.`,
   });
 
+  checks.push(...evaluateHostHealth(active, options));
+  return checks;
+}
+
+/**
+ * Host health (#32). Judged only on a fresh report from a sensor whose
+ * heartbeat is fresh: a silent sensor is already heartbeat_stale, and a stale
+ * report is host_health_missing rather than an "all clear".
+ */
+function evaluateHostHealth(active: readonly SensorHealthRow[], options: AlertOptions): AlertCheck[] {
+  const beating = active.filter((s) => {
+    const age = ageMs(s.last_heartbeat_at, options.nowMs);
+    return age !== null && age <= options.heartbeatStaleMinutes * 60_000;
+  });
+  const fresh: SensorHealthRow[] = [];
+  let unreported = 0;
+  for (const s of beating) {
+    const age = ageMs(s.host_health_reported_at ?? null, options.nowMs);
+    if (age !== null && age <= options.hostHealthStaleMinutes * 60_000) fresh.push(s);
+    else unreported += 1;
+  }
+
+  const checks: AlertCheck[] = [];
+  checks.push({
+    key: "host_health_missing",
+    active: unreported > 0,
+    title: "Sensor host health not reported",
+    detail:
+      unreported > 0
+        ? `${unreported} of ${beating.length} reporting sensor(s) sent heartbeats but no host health (spool, OpenCanary, listeners) for more than ${options.hostHealthStaleMinutes} min. ` +
+          "The shipper may predate #32 or ingest may be rejecting sensor_status; check the shipper journal."
+        : `All ${beating.length} reporting sensor(s) sent host health.`,
+  });
+
+  const spoolHigh = fresh
+    .map((s) => s.spool_utilization ?? 0)
+    .filter((u) => u >= options.spoolWarnRatio);
+  const worst = spoolHigh.length > 0 ? Math.max(...spoolHigh) : 0;
+  checks.push({
+    key: "spool_pressure",
+    active: spoolHigh.length > 0,
+    title: "Sensor spool filling up",
+    detail:
+      spoolHigh.length > 0
+        ? `${spoolHigh.length} sensor(s) have the local spool at or above ${Math.round(options.spoolWarnRatio * 100)}% of its cap ` +
+          `(highest: ${Math.round(worst * 1000) / 10}%). Events are dropped once it is full; check ingest delivery and the shipper journal.`
+        : "Local spools are below the warning level.",
+  });
+
+  const restarted = fresh.filter((s) => {
+    const age = ageMs(s.opencanary_last_start_at ?? null, options.nowMs);
+    return age !== null && age >= -5 * 60_000 && age <= options.restartWindowMinutes * 60_000;
+  });
+  const maxStarts = restarted.reduce((m, s) => Math.max(m, s.opencanary_starts_24h ?? 0), 0);
+  checks.push({
+    key: "opencanary_restarted",
+    active: restarted.length > 0,
+    title: "OpenCanary restarted",
+    detail:
+      restarted.length > 0
+        ? `OpenCanary started within the last ${options.restartWindowMinutes} min on ${restarted.length} sensor(s) ` +
+          `(up to ${maxStarts} start(s) in 24 h). Expected after a patch window or reboot; otherwise check \`journalctl -u opencanary\`.`
+        : `No OpenCanary start in the last ${options.restartWindowMinutes} min.`,
+  });
+
+  const down = fresh.filter(
+    (s) => (s.decoy_ports_missing?.length ?? 0) > 0 || (s.opencanary_failed_modules ?? 0) > 0,
+  );
+  const ports = [...new Set(down.flatMap((s) => s.decoy_ports_missing ?? []))].sort((a, b) => a - b);
+  const failed = down.reduce((n, s) => n + (s.opencanary_failed_modules ?? 0), 0);
+  checks.push({
+    key: "decoy_down",
+    active: down.length > 0,
+    title: "Decoy service down",
+    detail:
+      down.length > 0
+        ? `${down.length} sensor(s) are not collecting on every decoy.` +
+          (ports.length > 0 ? ` No listener on TCP ${ports.join(", ")}.` : "") +
+          (failed > 0 ? ` ${failed} OpenCanary module(s) failed at the last start.` : "") +
+          " Check `systemctl status opencanary http-collector` on the host."
+        : "All expected decoy ports are listening.",
+  });
   return checks;
 }
 
@@ -245,7 +347,11 @@ export async function fetchSensors(
   fetchFn: typeof fetch = fetch,
 ): Promise<SensorHealthRow[]> {
   const url = new URL("/rest/v1/sensors", supabaseUrl);
-  url.searchParams.set("select", "id,is_active,last_heartbeat_at,last_patch_success_at");
+  url.searchParams.set(
+    "select",
+    "id,is_active,last_heartbeat_at,last_patch_success_at,host_health_reported_at,spool_utilization," +
+      "opencanary_last_start_at,opencanary_starts_24h,opencanary_failed_modules,decoy_ports_missing",
+  );
   const response = await fetchFn(url, {
     headers: restHeaders(serviceRoleKey, { prefer: "count=exact" }),
     signal: AbortSignal.timeout(20_000),
@@ -264,6 +370,14 @@ export async function fetchSensors(
       is_active: r.is_active === true,
       last_heartbeat_at: typeof r.last_heartbeat_at === "string" ? r.last_heartbeat_at : null,
       last_patch_success_at: typeof r.last_patch_success_at === "string" ? r.last_patch_success_at : null,
+      host_health_reported_at: typeof r.host_health_reported_at === "string" ? r.host_health_reported_at : null,
+      spool_utilization: typeof r.spool_utilization === "number" ? r.spool_utilization : null,
+      opencanary_last_start_at: typeof r.opencanary_last_start_at === "string" ? r.opencanary_last_start_at : null,
+      opencanary_starts_24h: typeof r.opencanary_starts_24h === "number" ? r.opencanary_starts_24h : null,
+      opencanary_failed_modules: typeof r.opencanary_failed_modules === "number" ? r.opencanary_failed_modules : null,
+      decoy_ports_missing: Array.isArray(r.decoy_ports_missing)
+        ? r.decoy_ports_missing.filter((p): p is number => typeof p === "number")
+        : null,
     };
   });
 }

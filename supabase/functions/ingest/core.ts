@@ -3,6 +3,7 @@
 // in Supabase Edge Functions (Deno) and Node.js 22 unit/integration tests.
 
 import {
+  type HostHealthReport,
   type NormalizedAttackEvent,
   validateBatchPayload,
   validateSensorStatus,
@@ -56,6 +57,12 @@ export interface IngestRepository {
     deadlineCut: number;
     windowStartIso: string;
     windowEndIso: string;
+  }): Promise<void>;
+  /** Operator-only host health (#32): spool usage and OpenCanary liveness. */
+  recordSensorHostHealth?(params: {
+    sensorId: string;
+    receivedAtIso: string;
+    health: HostHealthReport;
   }): Promise<void>;
 }
 
@@ -338,6 +345,16 @@ export async function handleIngestRequest(
       await repo.recordSensorStatus({ sensorId, patchLastSuccessAtIso, receivedAtIso });
     } catch {
       console.error("record_sensor_patch_status failed");
+    }
+  }
+  const hostHealth = statusValidation.value.hostHealth;
+  if (hostHealth && repo.recordSensorHostHealth) {
+    // Best effort, like patch status: a lost report only delays an alert
+    // until the next batch, and must never cost observation data.
+    try {
+      await repo.recordSensorHostHealth({ sensorId, receivedAtIso, health: hostHealth });
+    } catch {
+      console.error("record_sensor_host_health failed");
     }
   }
 

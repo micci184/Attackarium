@@ -30,6 +30,12 @@ const healthy: SensorHealthRow = {
   is_active: true,
   last_heartbeat_at: minutesAgo(3),
   last_patch_success_at: daysAgo(1),
+  host_health_reported_at: minutesAgo(3),
+  spool_utilization: 0.01,
+  opencanary_last_start_at: daysAgo(2),
+  opencanary_starts_24h: 0,
+  opencanary_failed_modules: 0,
+  decoy_ports_missing: [],
 };
 
 const active = (checks: ReturnType<typeof evaluateAlerts>) =>
@@ -99,6 +105,58 @@ describe("isPatchCurrent", () => {
     for (const bad of [null, undefined, "", "not-a-date"]) {
       assert.equal(isPatchCurrent(bad, NOW), classifyPatchFreshness(bad, NOW).state === "current");
     }
+  });
+});
+
+describe("evaluateAlerts host health (#32)", () => {
+  it("flags a sensor that beats but sends no host health, not a silent one", () => {
+    const old = { ...healthy, host_health_reported_at: minutesAgo(61) };
+    assert.deepEqual(active(evaluateAlerts([old], 70 * MB, opts)), ["host_health_missing"]);
+    assert.deepEqual(
+      active(evaluateAlerts([{ ...healthy, host_health_reported_at: undefined }], 70 * MB, opts)),
+      ["host_health_missing"],
+    );
+    // A silent sensor is heartbeat_stale only; stale host values are not judged.
+    assert.deepEqual(
+      active(
+        evaluateAlerts(
+          [{ ...healthy, last_heartbeat_at: minutesAgo(90), host_health_reported_at: minutesAgo(90), spool_utilization: 0.95 }],
+          70 * MB,
+          opts,
+        ),
+      ),
+      ["heartbeat_stale"],
+    );
+  });
+
+  it("flags spool pressure at the shipper's 70% threshold", () => {
+    assert.deepEqual(active(evaluateAlerts([{ ...healthy, spool_utilization: 0.69 }], 70 * MB, opts)), []);
+    const checks = evaluateAlerts([{ ...healthy, spool_utilization: 0.7234 }], 70 * MB, opts);
+    assert.deepEqual(active(checks), ["spool_pressure"]);
+    assert.match(checks.find((c) => c.key === "spool_pressure")!.detail, /highest: 72.3%/);
+  });
+
+  it("reports a recent OpenCanary start once, then resolves", () => {
+    const recent = evaluateAlerts(
+      [{ ...healthy, opencanary_last_start_at: minutesAgo(10), opencanary_starts_24h: 4 }],
+      70 * MB,
+      opts,
+    );
+    assert.deepEqual(active(recent), ["opencanary_restarted"]);
+    assert.match(recent.find((c) => c.key === "opencanary_restarted")!.detail, /up to 4 start\(s\) in 24 h/);
+    assert.deepEqual(active(evaluateAlerts([{ ...healthy, opencanary_last_start_at: minutesAgo(61) }], 70 * MB, opts)), []);
+    assert.deepEqual(active(evaluateAlerts([{ ...healthy, opencanary_last_start_at: null }], 70 * MB, opts)), []);
+  });
+
+  it("flags missing listeners and failed modules as a decoy outage", () => {
+    const down = evaluateAlerts([{ ...healthy, decoy_ports_missing: [22, 23] }], 70 * MB, opts);
+    assert.deepEqual(active(down), ["decoy_down"]);
+    assert.match(down.find((c) => c.key === "decoy_down")!.detail, /No listener on TCP 22, 23/);
+    const failed = evaluateAlerts([{ ...healthy, opencanary_failed_modules: 1 }], 70 * MB, opts);
+    assert.deepEqual(active(failed), ["decoy_down"]);
+    assert.match(failed.find((c) => c.key === "decoy_down")!.detail, /1 OpenCanary module\(s\) failed/);
+    // A disabled listener check (null) is not an outage.
+    assert.deepEqual(active(evaluateAlerts([{ ...healthy, decoy_ports_missing: null }], 70 * MB, opts)), []);
   });
 });
 

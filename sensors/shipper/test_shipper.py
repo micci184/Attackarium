@@ -32,7 +32,9 @@ class MockIngestState:
         self.signature_failures = 0
         self.reject_sensor_status = False
         self.reject_http_collector = False
+        self.reject_host_health = False
         self.received_sensor_status: list[dict] = []
+        self.received_host_health: list[dict] = []
 
 
 class MockIngestHandler(http.server.BaseHTTPRequestHandler):
@@ -83,12 +85,23 @@ class MockIngestHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(400)
             self.end_headers()
             return
+        if "host_health" in payload.get("sensor_status", {}) and self.state.reject_host_health:
+            self.send_response(400)
+            self.end_headers()
+            return
         if "sensor_status" in payload and self.state.reject_sensor_status:
             self.send_response(400)
             self.end_headers()
             return
         if "sensor_status" in payload:
-            self.state.received_sensor_status.append(payload["sensor_status"])
+            # host_health (#32) rides on every report; keep it apart so the
+            # patch/overload assertions stay exact.
+            status = dict(payload["sensor_status"])
+            health = status.pop("host_health", None)
+            if health is not None:
+                self.state.received_host_health.append(health)
+            if status:
+                self.state.received_sensor_status.append(status)
         if any(ev["id"] in self.state.reject_event_ids for ev in payload.get("events", [])):
             self.send_response(400)
             self.end_headers()
@@ -1162,6 +1175,289 @@ class CollectorOverloadReportTests(unittest.TestCase):
             self.assertEqual(self.reports(), [])
         finally:
             sh.close()
+
+class HostHealthReportTests(unittest.TestCase):
+    """#32: spool usage, OpenCanary starts, and missing listeners ride on reports."""
+
+    FIXED_NOW = dt.datetime(2026, 11, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.state = MockIngestState()
+        handler_cls = type("BoundMockIngestHandler", (MockIngestHandler,), {"state": self.state})
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.tcp = Path(self.tmpdir.name) / "tcp"
+        self.tcp6 = Path(self.tmpdir.name) / "tcp6"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self.tmpdir.cleanup()
+
+    def shipper(self, ports: tuple[int, ...] = (21, 22, 80)) -> EventShipper:
+        sh = EventShipper(
+            ShipperConfig(
+                sensor_id="sensor-dev-01",
+                hmac_secret=TEST_SECRET,
+                ingest_url=f"http://127.0.0.1:{self.port}/ingest",
+                spool_path=Path(self.tmpdir.name) / "spool.sqlite3",
+                heartbeat_interval_seconds=0.001,
+                expected_listen_ports=ports,
+                proc_net_tcp_paths=(self.tcp, self.tcp6),
+            )
+        )
+        sh._utcnow = lambda: self.FIXED_NOW  # type: ignore[method-assign]
+        return sh
+
+    def beat(self, shipper: EventShipper) -> dict:
+        shipper._last_heartbeat_sec = None
+        self.assertTrue(shipper.flush_once())
+        return self.state.received_host_health[-1]
+
+    @staticmethod
+    def oc_line(text: str, utc_time: str) -> str:
+        return json.dumps(
+            {
+                "dst_host": "",
+                "dst_port": -1,
+                "logdata": {"msg": {"logdata": text}},
+                "logtype": 1001,
+                "src_host": "",
+                "src_port": -1,
+                "utc_time": utc_time,
+            }
+        )
+
+    HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+    def write_tcp(self, rows: list[tuple[int, str]], path: Path | None = None) -> None:
+        lines = [
+            f"   {i}: 00000000:{port:04X} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000     0        0 1\n"
+            for i, (port, state) in enumerate(rows)
+        ]
+        (path or self.tcp).write_text(self.HEADER + "".join(lines))
+
+    def test_listening_ports_and_missing_decoys(self) -> None:
+        # 21 listens on IPv4, 80 on IPv6; 22 only has an established socket.
+        self.write_tcp([(21, "0A"), (22, "01")])
+        self.write_tcp([(80, "0A")], self.tcp6)
+        sh = self.shipper()
+        try:
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["decoy_ports_missing"], [22])
+        self.assertEqual(health["spool_utilization"], 0.0)
+        self.assertIsNone(health["opencanary_last_start_at"])
+        self.assertEqual(health["opencanary_starts_24h"], 0)
+
+    def test_unreadable_socket_tables_report_every_port_missing(self) -> None:
+        sh = self.shipper()
+        try:
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["decoy_ports_missing"], [21, 22, 80])
+
+    def test_listener_check_disabled_reports_null(self) -> None:
+        sh = self.shipper(ports=())
+        try:
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertIsNone(health["decoy_ports_missing"])
+
+    def test_opencanary_starts_and_failed_modules_are_tracked_and_persisted(self) -> None:
+        sh = self.shipper()
+        try:
+            added = sh.ingest_jsonl_lines(
+                [
+                    # A start a day and a half ago: outside the 24-hour count.
+                    self.oc_line("Canary running!!!", "2026-11-27 00:18:36.043657"),
+                    self.oc_line("Added service from class CanaryFTP in opencanary.modules.ftp to fake", "2026-11-28 11:00:00.1"),
+                    self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh. Traceback", "2026-11-28 11:00:00.2"),
+                    self.oc_line("Canary running!!!", "2026-11-28 11:00:00.300000"),
+                ]
+            )
+            self.assertEqual(added, 0)  # status lines are never events
+            self.assertEqual(sh.spool.count(), 0)
+            self.assertEqual(sh.metrics.dropped_invalid, 0)
+            self.assertEqual(sh.metrics.lifecycle_messages, 4)
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_last_start_at"], "2026-11-28T11:00:00Z")
+        self.assertEqual(health["opencanary_starts_24h"], 1)
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+
+        # A shipper restart keeps the history; a clean start clears failures.
+        sh = self.shipper()
+        try:
+            self.assertEqual(self.beat(sh)["opencanary_failed_modules"], 1)
+            sh.ingest_jsonl_lines([self.oc_line("Canary running!!!", "2026-11-28 11:30:00.0")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_last_start_at"], "2026-11-28T11:30:00Z")
+        self.assertEqual(health["opencanary_starts_24h"], 2)
+        self.assertEqual(health["opencanary_failed_modules"], 0)
+
+    def test_attack_events_and_malformed_status_lines_do_not_count_as_starts(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines(
+                [
+                    # An attacker-chosen username is data in a 4002 event, never a start.
+                    json.dumps(
+                        {
+                            "dst_port": 22,
+                            "logtype": 4002,
+                            "src_host": "198.51.100.20",
+                            "utc_time": "2026-11-28 11:00:00.0",
+                            "logdata": {"USERNAME": "Canary running!!!", "PASSWORD": "x"},
+                        }
+                    ),
+                    json.dumps({"logtype": 1001, "logdata": "Canary running!!!"}),
+                    json.dumps({"logtype": 1001, "logdata": {"msg": {"logdata": 7}}}),
+                ]
+            )
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertIsNone(health["opencanary_last_start_at"])
+        self.assertEqual(health["opencanary_starts_24h"], 0)
+
+    def test_replayed_start_keeps_its_failed_module_count(self) -> None:
+        sh = self.shipper()
+        lines = [
+            self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1"),
+            self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+        ]
+        try:
+            sh.ingest_jsonl_lines(lines)
+            # Crash before the cursor was saved: only the marker is read again.
+            sh.ingest_jsonl_lines(lines[1:])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+        self.assertEqual(health["opencanary_starts_24h"], 1)
+
+    def test_replayed_failure_line_is_not_counted_twice(self) -> None:
+        fail_ssh = self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1")
+        fail_ftp = self.oc_line("Failed to add service from class CanaryFTP in opencanary.modules.ftp.", "2026-11-28 11:00:00.1")
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([fail_ssh, fail_ftp])
+        finally:
+            sh.close()
+        # Crash before the cursor was saved: a restarted shipper reads both again.
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([fail_ssh, fail_ftp, self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 2)
+
+    def test_abandoned_attempts_failures_are_not_credited_to_a_later_start(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines(
+                [
+                    # Killed mid-start: a failure, no running marker.
+                    self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 10:00:00.1"),
+                    self.oc_line("Failed to add service from class CanaryFTP in opencanary.modules.ftp.", "2026-11-28 11:00:00.1"),
+                    self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+                ]
+            )
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+
+    def test_excluded_older_marker_keeps_the_reported_starts_failures(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines(
+                [
+                    self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1"),
+                    self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+                    # A clean start with a bad (pre-2024) clock is not reportable.
+                    self.oc_line("Canary running!!!", "2023-06-01 00:00:00.0"),
+                ]
+            )
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_last_start_at"], "2026-11-28T11:00:00Z")
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+
+    def test_start_before_ingest_lower_bound_is_not_reported(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([self.oc_line("Canary running!!!", "2023-12-31 23:59:59.0")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertIsNone(health["opencanary_last_start_at"])
+
+    def test_ingest_rejecting_host_health_keeps_overload_and_patch_status(self) -> None:
+        metrics = Path(self.tmpdir.name) / "metrics.json"
+        patch = Path(self.tmpdir.name) / "last-success"
+        patch.write_text("finished_at=2026-11-25T07:00:17Z\nresult=success\n")
+        sh = EventShipper(
+            ShipperConfig(
+                sensor_id="sensor-dev-01",
+                hmac_secret=TEST_SECRET,
+                ingest_url=f"http://127.0.0.1:{self.port}/ingest",
+                spool_path=Path(self.tmpdir.name) / "spool.sqlite3",
+                heartbeat_interval_seconds=0.001,
+                patch_status_path=patch,
+                collector_metrics_path=metrics,
+            )
+        )
+        sh._utcnow = lambda: self.FIXED_NOW  # type: ignore[method-assign]
+        try:
+            def write(rejected: int, updated: str) -> None:
+                metrics.write_text(json.dumps(
+                    {"started_at": "2026-11-28T00:00:00Z", "rejected_overload": rejected,
+                     "deadline_exceeded": 0, "updated_at": updated}
+                ))
+            write(1, "2026-11-28T11:00:00Z")
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())  # baseline, host health accepted
+            # An older ingest now rejects host_health while overload is pending.
+            self.state.reject_host_health = True
+            write(6, "2026-11-28T11:05:00Z")
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())
+            self.assertFalse(sh._patch_status_disabled)
+            self.assertIsNone(sh._pending_overload)  # delivered, not dropped
+            self.assertEqual(sh.metrics.overload_reports_rejected, 0)
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())  # host health paused, rest still sent
+        finally:
+            sh.close()
+        overloads = [x["http_collector"]["rejected"] for x in self.state.received_sensor_status if "http_collector" in x]
+        self.assertEqual(overloads, [5])
+        self.assertTrue(all("patch_last_success_at" in x for x in self.state.received_sensor_status))
+        self.assertEqual(len(self.state.received_sensor_status), 3)
+        self.assertEqual(len(self.state.received_host_health), 1)  # baseline only
+
+    def test_future_start_is_not_reported(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([self.oc_line("Canary running!!!", "2026-11-29 00:00:00.0")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertIsNone(health["opencanary_last_start_at"])
+
 
 if __name__ == "__main__":
     unittest.main()
