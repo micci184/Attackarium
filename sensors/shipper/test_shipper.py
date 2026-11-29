@@ -1347,6 +1347,40 @@ class HostHealthReportTests(unittest.TestCase):
         self.assertEqual(health["opencanary_failed_modules"], 1)
         self.assertEqual(health["opencanary_starts_24h"], 1)
 
+    def test_replayed_failure_line_is_not_counted_twice(self) -> None:
+        fail_ssh = self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1")
+        fail_ftp = self.oc_line("Failed to add service from class CanaryFTP in opencanary.modules.ftp.", "2026-11-28 11:00:00.1")
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([fail_ssh, fail_ftp])
+        finally:
+            sh.close()
+        # Crash before the cursor was saved: a restarted shipper reads both again.
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([fail_ssh, fail_ftp, self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 2)
+
+    def test_excluded_older_marker_keeps_the_reported_starts_failures(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines(
+                [
+                    self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1"),
+                    self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+                    # A clean start with a bad (pre-2024) clock is not reportable.
+                    self.oc_line("Canary running!!!", "2023-06-01 00:00:00.0"),
+                ]
+            )
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_last_start_at"], "2026-11-28T11:00:00Z")
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+
     def test_start_before_ingest_lower_bound_is_not_reported(self) -> None:
         sh = self.shipper()
         try:

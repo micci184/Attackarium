@@ -525,23 +525,32 @@ class EventShipper:
         self._spool_notice_at: float | None = None
         # OpenCanary starts seen in its log (#32), persisted so a shipper
         # restart keeps the 24-hour history and the latest start's failures.
+        # Failed modules are kept per start, and pending failure lines by
+        # identity, so a line replayed after a crash (state saved, file cursor
+        # not yet) is never counted twice or credited to another start.
         self._oc_starts: list[str] = []
-        self._oc_failed_modules = 0
-        self._oc_pending_failures = 0
+        self._oc_failures: dict[str, int] = {}
+        self._oc_pending: list[str] = []
         saved_lifecycle = self.spool.get_state("opencanary_lifecycle")
         if isinstance(saved_lifecycle, dict):
             starts = saved_lifecycle.get("starts")
             if isinstance(starts, list) and all(
                 isinstance(v, str) and PATCH_TIMESTAMP_RE.fullmatch(v) for v in starts
             ):
-                self._oc_starts = sorted(starts)[-OPENCANARY_MAX_TRACKED_STARTS:]
-            for attr, key in (
-                ("_oc_failed_modules", "failed_modules"),
-                ("_oc_pending_failures", "pending_failures"),
-            ):
-                value = saved_lifecycle.get(key)
-                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000:
-                    setattr(self, attr, value)
+                self._oc_starts = sorted(set(starts))[-OPENCANARY_MAX_TRACKED_STARTS:]
+            failures = saved_lifecycle.get("failures")
+            if isinstance(failures, dict):
+                self._oc_failures = {
+                    k: v
+                    for k, v in failures.items()
+                    if k in self._oc_starts
+                    and isinstance(v, int)
+                    and not isinstance(v, bool)
+                    and 0 <= v <= 1000
+                }
+            pending = saved_lifecycle.get("pending")
+            if isinstance(pending, list) and all(isinstance(v, str) for v in pending):
+                self._oc_pending = pending[-1000:]
 
     def close(self) -> None:
         self.spool.close()
@@ -593,26 +602,29 @@ class EventShipper:
         if not isinstance(text, str):
             return True
         if text.startswith("Failed to "):
-            self._oc_pending_failures = min(self._oc_pending_failures + 1, 1000)
+            identity = (
+                str(raw.get("utc_time") or "")[:64]
+                + "|"
+                + hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+            )
+            if identity in self._oc_pending:
+                return True  # replayed line
+            self._oc_pending = [*self._oc_pending, identity][-1000:]
         elif text == OPENCANARY_RUNNING_MSG:
             started = _iso_seconds(
                 _parse_opencanary_timestamp(str(raw.get("utc_time") or ""))
             )
-            # A replayed line (crash before the file cursor was saved) must not
-            # overwrite this start's failure count with the cleared pending one.
             if started not in self._oc_starts:
                 self._oc_starts = sorted({*self._oc_starts, started})[-OPENCANARY_MAX_TRACKED_STARTS:]
-                self._oc_failed_modules = self._oc_pending_failures
-            self._oc_pending_failures = 0
+                self._oc_failures[started] = len(self._oc_pending)
+                self._oc_failures = {k: v for k, v in self._oc_failures.items() if k in self._oc_starts}
+            # A replayed marker keeps the count recorded for that start.
+            self._oc_pending = []
         else:
             return True
         self.spool.set_state(
             "opencanary_lifecycle",
-            {
-                "starts": self._oc_starts,
-                "failed_modules": self._oc_failed_modules,
-                "pending_failures": self._oc_pending_failures,
-            },
+            {"starts": self._oc_starts, "failures": self._oc_failures, "pending": self._oc_pending},
         )
         return True
 
@@ -664,7 +676,8 @@ class EventShipper:
             "spool_utilization": min(max(float(spool), 0.0), 2.0),
             "opencanary_last_start_at": starts[-1] if starts else None,
             "opencanary_starts_24h": sum(1 for s in starts if s >= cutoff),
-            "opencanary_failed_modules": self._oc_failed_modules,
+            # Failures of the start actually reported, never another one's.
+            "opencanary_failed_modules": self._oc_failures.get(starts[-1], 0) if starts else 0,
             "decoy_ports_missing": missing,
         }
 
