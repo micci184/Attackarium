@@ -32,6 +32,7 @@ class MockIngestState:
         self.signature_failures = 0
         self.reject_sensor_status = False
         self.reject_http_collector = False
+        self.reject_host_health = False
         self.received_sensor_status: list[dict] = []
         self.received_host_health: list[dict] = []
 
@@ -81,6 +82,10 @@ class MockIngestHandler(http.server.BaseHTTPRequestHandler):
 
         payload = json.loads(raw_body)
         if "http_collector" in payload.get("sensor_status", {}) and self.state.reject_http_collector:
+            self.send_response(400)
+            self.end_headers()
+            return
+        if "host_health" in payload.get("sensor_status", {}) and self.state.reject_host_health:
             self.send_response(400)
             self.end_headers()
             return
@@ -1325,6 +1330,74 @@ class HostHealthReportTests(unittest.TestCase):
             sh.close()
         self.assertIsNone(health["opencanary_last_start_at"])
         self.assertEqual(health["opencanary_starts_24h"], 0)
+
+    def test_replayed_start_keeps_its_failed_module_count(self) -> None:
+        sh = self.shipper()
+        lines = [
+            self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 11:00:00.1"),
+            self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+        ]
+        try:
+            sh.ingest_jsonl_lines(lines)
+            # Crash before the cursor was saved: only the marker is read again.
+            sh.ingest_jsonl_lines(lines[1:])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+        self.assertEqual(health["opencanary_starts_24h"], 1)
+
+    def test_start_before_ingest_lower_bound_is_not_reported(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines([self.oc_line("Canary running!!!", "2023-12-31 23:59:59.0")])
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertIsNone(health["opencanary_last_start_at"])
+
+    def test_ingest_rejecting_host_health_keeps_overload_and_patch_status(self) -> None:
+        metrics = Path(self.tmpdir.name) / "metrics.json"
+        patch = Path(self.tmpdir.name) / "last-success"
+        patch.write_text("finished_at=2026-11-25T07:00:17Z\nresult=success\n")
+        sh = EventShipper(
+            ShipperConfig(
+                sensor_id="sensor-dev-01",
+                hmac_secret=TEST_SECRET,
+                ingest_url=f"http://127.0.0.1:{self.port}/ingest",
+                spool_path=Path(self.tmpdir.name) / "spool.sqlite3",
+                heartbeat_interval_seconds=0.001,
+                patch_status_path=patch,
+                collector_metrics_path=metrics,
+            )
+        )
+        sh._utcnow = lambda: self.FIXED_NOW  # type: ignore[method-assign]
+        try:
+            def write(rejected: int, updated: str) -> None:
+                metrics.write_text(json.dumps(
+                    {"started_at": "2026-11-28T00:00:00Z", "rejected_overload": rejected,
+                     "deadline_exceeded": 0, "updated_at": updated}
+                ))
+            write(1, "2026-11-28T11:00:00Z")
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())  # baseline, host health accepted
+            # An older ingest now rejects host_health while overload is pending.
+            self.state.reject_host_health = True
+            write(6, "2026-11-28T11:05:00Z")
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())
+            self.assertFalse(sh._patch_status_disabled)
+            self.assertIsNone(sh._pending_overload)  # delivered, not dropped
+            self.assertEqual(sh.metrics.overload_reports_rejected, 0)
+            sh._last_heartbeat_sec = None
+            self.assertTrue(sh.flush_once())  # host health paused, rest still sent
+        finally:
+            sh.close()
+        overloads = [x["http_collector"]["rejected"] for x in self.state.received_sensor_status if "http_collector" in x]
+        self.assertEqual(overloads, [5])
+        self.assertTrue(all("patch_last_success_at" in x for x in self.state.received_sensor_status))
+        self.assertEqual(len(self.state.received_sensor_status), 3)
+        self.assertEqual(len(self.state.received_host_health), 1)  # baseline only
 
     def test_future_start_is_not_reported(self) -> None:
         sh = self.shipper()

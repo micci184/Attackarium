@@ -40,6 +40,7 @@ OPENCANARY_MSG_LOGTYPE = 1001
 OPENCANARY_RUNNING_MSG = "Canary running!!!"
 OPENCANARY_START_WINDOW_SECONDS = 24 * 60 * 60
 OPENCANARY_MAX_TRACKED_STARTS = 200
+OPENCANARY_EARLIEST_START = "2024-01-01T00:00:00Z"  # ingest's lower bound
 PROC_NET_MAX_BYTES = 4 * 1024 * 1024
 TCP_LISTEN_STATE = "0A"
 def _iso_seconds(value: str) -> str:
@@ -494,6 +495,9 @@ class EventShipper:
         # Monotonic time until which sensor_status is not sent (after an
         # ingest that rejects the block, e.g. one that predates #94).
         self._status_disabled_until = 0.0
+        # Same, for host_health alone (#32): an ingest that predates it rejects
+        # only that block, and the rest of sensor_status must keep flowing.
+        self._host_health_disabled_until = 0.0
         # Latest collector counters read: (started_at, rejected, deadline_cut,
         # the file's updated_at). The pending overload is what ingest has not
         # acknowledged yet. Both persist in the spool database, so a shipper
@@ -594,8 +598,11 @@ class EventShipper:
             started = _iso_seconds(
                 _parse_opencanary_timestamp(str(raw.get("utc_time") or ""))
             )
-            self._oc_starts = sorted({*self._oc_starts, started})[-OPENCANARY_MAX_TRACKED_STARTS:]
-            self._oc_failed_modules = self._oc_pending_failures
+            # A replayed line (crash before the file cursor was saved) must not
+            # overwrite this start's failure count with the cleared pending one.
+            if started not in self._oc_starts:
+                self._oc_starts = sorted({*self._oc_starts, started})[-OPENCANARY_MAX_TRACKED_STARTS:]
+                self._oc_failed_modules = self._oc_pending_failures
             self._oc_pending_failures = 0
         else:
             return True
@@ -640,8 +647,9 @@ class EventShipper:
             "%Y-%m-%dT%H:%M:%SZ"
         )
         latest_ok = (now + dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        # Ignore starts stamped in the future (clock skew); ingest rejects them.
-        starts = [s for s in self._oc_starts if s <= latest_ok]
+        # Report only starts ingest accepts: not in the future beyond skew,
+        # not before 2024 (bad clock at boot).
+        starts = [s for s in self._oc_starts if OPENCANARY_EARLIEST_START <= s <= latest_ok]
         missing: list[int] | None = None
         if self.config.expected_listen_ports:
             listening = self._listening_tcp_ports()
@@ -874,7 +882,8 @@ class EventShipper:
                 # is recorded (for example after restoring a pre-patch
                 # snapshot), so the console never keeps an older success.
                 status["patch_last_success_at"] = self._read_patch_last_success_at()
-            status["host_health"] = self._host_health()
+            if time.monotonic() >= self._host_health_disabled_until:
+                status["host_health"] = self._host_health()
             collector_block = self._collector_status()
             if collector_block is not None:
                 status["http_collector"] = collector_block
@@ -883,6 +892,24 @@ class EventShipper:
         result = self._send_body(events, status, now_sec)
         if result[0] == "ok" and status is not None and "http_collector" in status:
             self._acknowledge_overload(status["http_collector"])
+        if result[0] == "permanent_400" and status is not None and "host_health" in status:
+            # Find out whether host_health alone caused the 400 before any
+            # other part of the status (undelivered overload counters) is
+            # given up.
+            without_health = {k: v for k, v in status.items() if k != "host_health"}
+            narrowed = self._send_body(events, without_health or None, now_sec)
+            if narrowed[0] == "ok":
+                self._host_health_disabled_until = time.monotonic() + STATUS_REJECT_BACKOFF_SECONDS
+                sys.stderr.write("ingest rejected host_health; host health reporting paused for 1 hour\n")
+                if "http_collector" in without_health:
+                    self._acknowledge_overload(without_health["http_collector"])
+                return narrowed
+            if narrowed[0] != "permanent_400" or not without_health:
+                # Transient, or an event-level 400 with no other status left:
+                # the normal retry and poison-pill paths take over.
+                return narrowed
+            status = without_health
+            result = narrowed
         if result[0] == "permanent_400" and status is not None:
             # Never let the optional status block turn real events into poison
             # pills: retry the same events without it.

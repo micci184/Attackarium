@@ -39,7 +39,8 @@ comment on column public.sensors.opencanary_failed_modules is
 comment on column public.sensors.decoy_ports_missing is
   'Operator-only. Expected TCP ports with no listener at report time. Empty = all listening; NULL = check disabled.';
 
--- Latest report wins. Values out of range, or an OpenCanary start time later
+-- Latest report (by receive time) wins: a request that stalls before this
+-- call cannot move the stored report back behind a newer one. Values out of range, or an OpenCanary start time later
 -- than the receive time (plus skew) or implausibly old, reject the whole
 -- report so a malformed one never half-updates the row. Returns true when a
 -- row was updated.
@@ -89,7 +90,8 @@ begin
       opencanary_starts_24h = p_opencanary_starts_24h,
       opencanary_failed_modules = p_opencanary_failed_modules,
       decoy_ports_missing = p_decoy_ports_missing
-  where id = p_sensor_id;
+  where id = p_sensor_id
+    and (host_health_reported_at is null or host_health_reported_at <= p_received_at);
 
   return found;
 end;

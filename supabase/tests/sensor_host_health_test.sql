@@ -47,6 +47,22 @@ begin
   end if;
 end $$;
 
+-- 1b. A report received earlier than the stored one (a stalled request) is ignored.
+do $$
+declare
+  r record;
+begin
+  if public.record_sensor_host_health(
+    'sensor-health-01', timestamptz '2026-11-28 12:09:00+00', 0.9, null, 0, 0, array[22]
+  ) then
+    raise exception 'an older report replaced a newer one';
+  end if;
+  select * into strict r from public.sensors where id = 'sensor-health-01';
+  if r.host_health_reported_at <> timestamptz '2026-11-28 12:10:00+00' or r.spool_utilization <> 0 then
+    raise exception 'older report changed the row: %', row_to_json(r);
+  end if;
+end $$;
+
 -- 2. Out-of-range reports are rejected whole and change nothing.
 do $$
 declare
