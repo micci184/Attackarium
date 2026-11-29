@@ -22,6 +22,13 @@ const MAX_STRING_BYTES = 64 * 1024;
  * the budget bounds that expansion. Real DB-IP records have under 100 values.
  */
 const MAX_VALUES_PER_DECODE = 20_000;
+/**
+ * String and bytes data one top-level decode may materialize, counting pointer
+ * targets again. Without it a shared 64 KiB string behind thousands of pointers
+ * passes the value budget yet copies hundreds of MiB. Real records hold a few
+ * KiB; 4 MiB keeps a decode far inside the refresh job's memory reservation.
+ */
+const MAX_BYTES_PER_DECODE = 4 * 1024 * 1024;
 
 export class MmdbError extends Error {
   constructor(message: string) {
@@ -65,6 +72,7 @@ class Decoder {
   private readonly pointerBase: number;
   private readonly end: number;
   private budget = 0;
+  private bytesBudget = 0;
 
   /** Reads are allowed only in [pointerBase, end): the section being decoded. */
   constructor(buf: Uint8Array, pointerBase: number, end: number) {
@@ -82,7 +90,14 @@ class Decoder {
   /** Top-level entry: one bounded decode (metadata or one lookup result). */
   decodeAt(offset: number): MmdbValue {
     this.budget = MAX_VALUES_PER_DECODE;
+    this.bytesBudget = MAX_BYTES_PER_DECODE;
     return this.decode(offset)[0];
+  }
+
+  /** Charge string/bytes data before it is copied or decoded. */
+  private chargeBytes(size: number): void {
+    this.bytesBudget -= size;
+    if (this.bytesBudget < 0) throw new MmdbError("record expands to too much data");
   }
 
   private uint(offset: number, length: number): number {
@@ -149,6 +164,7 @@ class Decoder {
       case 2: {
         if (size > MAX_STRING_BYTES) throw new MmdbError("string too long");
         this.need(pos, size);
+        this.chargeBytes(size);
         let text: string;
         try {
           text = this.utf8.decode(this.buf.subarray(pos, pos + size));
@@ -166,6 +182,7 @@ class Decoder {
       case 4: {
         if (size > MAX_STRING_BYTES) throw new MmdbError("bytes too long");
         this.need(pos, size);
+        this.chargeBytes(size);
         return [this.buf.slice(pos, pos + size), pos + size];
       }
       case 5:

@@ -200,6 +200,22 @@ describe("MMDB reader", () => {
     assert.throws(() => new MmdbReader(file).lookup(ipv4Bytes("8.8.8.8")), /too many values/);
   });
 
+  it("bounds the data one decode may copy through shared pointers", () => {
+    // Metadata: {"x": [ptr, ptr, ... x100]} where every pointer targets one
+    // 60,000-byte string: about 6 MB of copies from a 60 KB file.
+    const big = 60_000;
+    const str = [(2 << 5) | 30, ((big - 285) >> 8) & 0xff, (big - 285) & 0xff, ...new Array(big).fill(0x61)];
+    // map{1}, key "x", then array[100] (extended type 11: ctrl size 29, type byte 4, size byte 71).
+    const head = [(7 << 5) | 1, (2 << 5) | 1, 0x78, 29, 11 - 7, 100 - 29];
+    const pointerTarget = head.length + 100 * 2;
+    const pointers: number[] = [];
+    for (let i = 0; i < 100; i += 1) pointers.push((1 << 5) | ((pointerTarget >> 8) & 0x7), pointerTarget & 0xff);
+    const meta = [...head, ...pointers, ...str];
+    const marker = [0xab, 0xcd, 0xef, ...new TextEncoder().encode("MaxMind.com")];
+    const file = new Uint8Array([...marker, ...meta]);
+    assert.throws(() => new MmdbReader(file), /too much data/);
+  });
+
   it("rejects invalid address literals", () => {
     for (const bad of ["1.2.3", "256.1.1.1", "01.2.3.4", "a.b.c.d"]) {
       assert.throws(() => ipv4Bytes(bad), MmdbError, bad);
