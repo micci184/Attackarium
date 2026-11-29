@@ -156,13 +156,11 @@ export class SupabaseGeoipRepository implements GeoipRepository {
     if (!VERSION_RE.test(version) || !objects.every((o) => OBJECT_RE.test(o))) {
       throw new Error("refusing to delete an unexpected release");
     }
-    // Row first: ingest stops offering it before the files disappear.
-    const response = await this.rest(
-      `geoip_releases?version=eq.${version}`,
-      { method: "DELETE", headers: this.headers({ prefer: "return=minimal" }) },
-      "geoip_releases delete",
-    );
-    await response.body?.cancel();
+    // Files first, row last: the row is what later prunes list, so a failed
+    // delete stays retryable. Only releases older than the newest one are
+    // pruned, and ingest offers only the newest, so no offer points at a
+    // release whose files are going away. Storage reports missing objects as
+    // success, so a retry after a partial delete also succeeds.
     const removed = await this.fetchImpl(`${this.supabaseUrl}/storage/v1/object/${GEOIP_BUCKET}`, {
       method: "DELETE",
       headers: this.headers({ "content-type": "application/json" }),
@@ -171,6 +169,12 @@ export class SupabaseGeoipRepository implements GeoipRepository {
     });
     await removed.body?.cancel();
     if (!removed.ok) throw new Error(`Supabase storage delete failed with HTTP ${removed.status}.`);
+    const response = await this.rest(
+      `geoip_releases?version=eq.${version}`,
+      { method: "DELETE", headers: this.headers({ prefer: "return=minimal" }) },
+      "geoip_releases delete",
+    );
+    await response.body?.cancel();
   }
 
   /**

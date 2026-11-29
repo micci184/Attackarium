@@ -1082,6 +1082,17 @@ describe("ingest source enrichment and database updates (#113)", () => {
     assert.equal(o?.src_as_org?.length, 128);
   });
 
+  it("removes C1 control characters from the organization (the column check rejects them)", async () => {
+    const repo = new GeoipRepo();
+    const ev = event({
+      src_asn: "AS64500",
+      src_as_org: "Example\u0085 \u009fLLC\u0080",
+      enrichment: { source: "dbip-lite", db_version: "2026-11" },
+    });
+    assert.equal((await send(repo, { events: [ev] })).status, 200);
+    assert.equal(repo.events.get(String(ev.id).toLowerCase())?.src_as_org, "Example LLC");
+  });
+
   it("leaves every enrichment field empty when the sensor sends none", async () => {
     const repo = new GeoipRepo();
     const ev = event();
