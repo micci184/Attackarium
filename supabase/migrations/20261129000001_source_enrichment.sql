@@ -229,25 +229,29 @@ create table if not exists public.geoip_releases (
     check (version ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   source text not null default 'dbip-lite'
     check (source in ('dbip-lite')),
-  country_object text not null
-    check (country_object ~ '^dbip-lite/[0-9]{4}-[0-9]{2}/country\.mmdb\.gz$'),
+  country_object text not null,
   country_gz_sha256 text not null check (country_gz_sha256 ~ '^[0-9a-f]{64}$'),
   country_mmdb_sha256 text not null check (country_mmdb_sha256 ~ '^[0-9a-f]{64}$'),
   country_gz_bytes integer not null check (country_gz_bytes between 1 and 67108864),
   country_build_epoch bigint not null check (country_build_epoch > 0),
-  asn_object text not null
-    check (asn_object ~ '^dbip-lite/[0-9]{4}-[0-9]{2}/asn\.mmdb\.gz$'),
+  asn_object text not null,
   asn_gz_sha256 text not null check (asn_gz_sha256 ~ '^[0-9a-f]{64}$'),
   asn_mmdb_sha256 text not null check (asn_mmdb_sha256 ~ '^[0-9a-f]{64}$'),
   asn_gz_bytes integer not null check (asn_gz_bytes between 1 and 67108864),
   asn_build_epoch bigint not null check (asn_build_epoch > 0),
-  fetched_at timestamptz not null default now()
+  fetched_at timestamptz not null default now(),
+  -- Both files must belong to this release: ingest labels them with `version`.
+  constraint geoip_releases_country_object_matches_version
+    check (country_object = 'dbip-lite/' || version || '/country.mmdb.gz'),
+  constraint geoip_releases_asn_object_matches_version
+    check (asn_object = 'dbip-lite/' || version || '/asn.mmdb.gz')
 );
 
 comment on table public.geoip_releases is
   'Operator-only. Validated DB-IP Lite (CC BY 4.0) country and ASN databases stored in the private geoip bucket. The shipper downloads the newest one through a short-lived signed URL from ingest.';
 
 alter table public.geoip_releases enable row level security;
+alter table public.geoip_releases force row level security;
 revoke all on table public.geoip_releases from public, anon, authenticated;
 grant select, insert, update, delete on table public.geoip_releases to service_role;
 

@@ -2,9 +2,10 @@
 // DB-IP Lite files before they are published to sensors (#113, ADR-029).
 //
 // Only what validation needs: metadata, the search tree, and the data section
-// decoder. Every offset is checked against the buffer, pointers and nesting are
-// bounded, and nothing in the file is executed or used as a URL. The sensor
-// shipper has its own Python reader with the same limits (sensors/shipper).
+// decoder. Every offset is checked against its section, pointers, nesting, and
+// the number of values one decode may produce are bounded, and nothing in the
+// file is executed or used as a URL. The sensor-side reader is a separate
+// change (#113) and must enforce the same limits.
 // Spec: https://maxmind.github.io/MaxMind-DB/
 
 const METADATA_MARKER = new Uint8Array([
@@ -15,6 +16,12 @@ const DATA_SECTION_SEPARATOR = 16;
 const MAX_DEPTH = 16;
 const MAX_CONTAINER_ENTRIES = 4096;
 const MAX_STRING_BYTES = 64 * 1024;
+/**
+ * Values one top-level decode may produce, counting values reached through
+ * pointers again. Pointers let a crafted file share one container many times;
+ * the budget bounds that expansion. Real DB-IP records have under 100 values.
+ */
+const MAX_VALUES_PER_DECODE = 20_000;
 
 export class MmdbError extends Error {
   constructor(message: string) {
@@ -57,7 +64,9 @@ class Decoder {
   /** Start of the section that pointers are relative to. */
   private readonly pointerBase: number;
   private readonly end: number;
+  private budget = 0;
 
+  /** Reads are allowed only in [pointerBase, end): the section being decoded. */
   constructor(buf: Uint8Array, pointerBase: number, end: number) {
     this.buf = buf;
     this.pointerBase = pointerBase;
@@ -65,9 +74,15 @@ class Decoder {
   }
 
   private need(offset: number, length: number): void {
-    if (offset < 0 || length < 0 || offset + length > this.end) {
+    if (offset < this.pointerBase || length < 0 || offset + length > this.end) {
       throw new MmdbError("offset out of range");
     }
+  }
+
+  /** Top-level entry: one bounded decode (metadata or one lookup result). */
+  decodeAt(offset: number): MmdbValue {
+    this.budget = MAX_VALUES_PER_DECODE;
+    return this.decode(offset)[0];
   }
 
   private uint(offset: number, length: number): number {
@@ -77,8 +92,10 @@ class Decoder {
     return value;
   }
 
-  decode(offset: number, depth = 0): [MmdbValue, number] {
+  private decode(offset: number, depth = 0): [MmdbValue, number] {
     if (depth > MAX_DEPTH) throw new MmdbError("data nested too deeply");
+    this.budget -= 1;
+    if (this.budget < 0) throw new MmdbError("record expands to too many values");
     this.need(offset, 1);
     const ctrl = this.buf[offset];
     let pos = offset + 1;
@@ -230,7 +247,7 @@ export class MmdbReader {
     const marker = lastIndexOf(buf, METADATA_MARKER, from);
     if (marker < 0) throw new MmdbError("metadata marker not found");
     const metaStart = marker + METADATA_MARKER.length;
-    const [raw] = new Decoder(buf, metaStart, buf.length).decode(metaStart);
+    const raw = new Decoder(buf, metaStart, buf.length).decodeAt(metaStart);
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw instanceof Uint8Array) {
       throw new MmdbError("metadata is not a map");
     }
@@ -307,8 +324,9 @@ export class MmdbReader {
     if (node === nodeCount) return null; // empty record
     if (node < nodeCount) throw new MmdbError("search ran past the address");
     const offset = node - nodeCount - DATA_SECTION_SEPARATOR;
-    const [value] = this.dataDecoder.decode(this.searchTreeSize + DATA_SECTION_SEPARATOR + offset);
-    return value;
+    // Reserved values (nodeCount+1 .. nodeCount+15) point into the separator
+    // and are rejected by the section bounds.
+    return this.dataDecoder.decodeAt(this.searchTreeSize + DATA_SECTION_SEPARATOR + offset);
   }
 }
 

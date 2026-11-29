@@ -623,8 +623,12 @@ manual fallbacks (idempotent).
 Lite month exists. Only then does it download the country and ASN databases,
 validate them, store the `.mmdb.gz` files in the private `geoip` bucket, and
 add a `geoip_releases` row (newest 3 kept). `status` in the response is
-`up_to_date`, `stored`, or `not_published`; a failed check stores nothing and
-the next day retries. Ingest then offers the release to the shipper through
+`up_to_date`, `stored`, or `not_published`. A failed download or validation
+publishes nothing (the row is written only after both files are stored), and
+the next day retries. A failure after that point (for example while pruning
+old releases) still returns `run_failed`, but the new release may already be
+published: check `geoip_releases` and the bucket before assuming nothing
+changed. A failed prune is retried by the next run. Ingest then offers the release to the shipper through
 10-minute signed URLs, and `sensors.geoip_version` shows what the shipper
 loaded. Setup: apply `20261129000001_source_enrichment.sql` (bucket, table,
 schedule), deploy `ingest` and `observation-jobs`, then run

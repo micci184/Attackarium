@@ -33,9 +33,10 @@ begin
     ))
   );
   select * into strict r from public.attack_events where id = 'a1b2c3d4-0000-4000-8000-000000000001';
-  if r.src_country <> 'US' or r.src_asn <> 'AS16509' or r.src_as_org <> 'Amazon.com, Inc.'
-     or r.src_network_type <> 'cloud' or r.network_type_version <> 'asn-v1'
-     or r.enrichment_source <> 'dbip-lite' or r.enrichment_db_version <> '2026-11' then
+  if r.src_country is distinct from 'US' or r.src_asn is distinct from 'AS16509'
+     or r.src_as_org is distinct from 'Amazon.com, Inc.'
+     or r.src_network_type is distinct from 'cloud' or r.network_type_version is distinct from 'asn-v1'
+     or r.enrichment_source is distinct from 'dbip-lite' or r.enrichment_db_version is distinct from '2026-11' then
     raise exception 'enrichment not stored as sent: %', row_to_json(r);
   end if;
 
@@ -122,13 +123,21 @@ begin
     raise exception 'malformed geoip version accepted';
   end if;
   select * into strict r from public.sensors where id = 'sensor-enrich-01';
-  if r.geoip_version <> '2026-11' or r.geoip_reported_at <> timestamptz '2026-11-29 08:00:00+00' then
+  if r.geoip_version is distinct from '2026-11'
+     or r.geoip_reported_at is distinct from timestamptz '2026-11-29 08:00:00+00' then
     raise exception 'geoip version not stored as reported: %', row_to_json(r);
   end if;
-  perform public.record_sensor_geoip('sensor-enrich-01', timestamptz '2026-11-29 10:00:00+00', null);
+  if not public.record_sensor_geoip('sensor-enrich-01', timestamptz '2026-11-29 10:00:00+00', null) then
+    raise exception 'clearing report was rejected';
+  end if;
   select * into strict r from public.sensors where id = 'sensor-enrich-01';
-  if r.geoip_version is not null then
-    raise exception 'null geoip version not stored';
+  if r.geoip_version is not null
+     or r.geoip_reported_at is distinct from timestamptz '2026-11-29 10:00:00+00' then
+    raise exception 'null geoip version not stored with its receive time: %', row_to_json(r);
+  end if;
+  -- A delayed report older than the clear must not bring a version back.
+  if public.record_sensor_geoip('sensor-enrich-01', timestamptz '2026-11-29 09:00:00+00', '2026-11') then
+    raise exception 'a delayed report overwrote a newer clear';
   end if;
 end $$;
 
@@ -154,6 +163,22 @@ begin
   exception
     when check_violation then null;
   end;
+  -- Each object must belong to the row's own release.
+  begin
+    insert into public.geoip_releases (
+      version, country_object, country_gz_sha256, country_mmdb_sha256, country_gz_bytes, country_build_epoch,
+      asn_object, asn_gz_sha256, asn_mmdb_sha256, asn_gz_bytes, asn_build_epoch
+    ) values (
+      '2026-12', 'dbip-lite/2026-11/country.mmdb.gz', pg_catalog.repeat('a', 64), pg_catalog.repeat('b', 64), 1, 1,
+      'dbip-lite/2026-12/asn.mmdb.gz', pg_catalog.repeat('c', 64), pg_catalog.repeat('d', 64), 1, 1
+    );
+    raise exception 'geoip_releases accepted an object from another release';
+  exception
+    when check_violation then null;
+  end;
+  if not (select relforcerowsecurity from pg_catalog.pg_class where oid = 'public.geoip_releases'::regclass) then
+    raise exception 'geoip_releases does not force row level security';
+  end if;
 end $$;
 
 -- 5. Never exposed publicly.
@@ -208,6 +233,13 @@ end $$;
 reset role;
 
 set local role authenticated;
+do $$
+begin
+  perform 1 from public.geoip_releases;
+  raise exception 'SECURITY FAILURE: authenticated read geoip_releases';
+exception
+  when insufficient_privilege then null;
+end $$;
 do $$
 begin
   insert into public.geoip_releases (version) values ('2027-01');

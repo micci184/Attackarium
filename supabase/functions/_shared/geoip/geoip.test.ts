@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createHash } from "node:crypto";
 import { ipv4Bytes, MmdbError, MmdbReader } from "./mmdb.ts";
 import { classifyNetwork, NETWORK_TYPE_VERSION } from "./network-type.ts";
 import {
@@ -159,6 +160,46 @@ describe("MMDB reader", () => {
     assert.throws(() => new MmdbReader(db).lookup(ipv4Bytes("8.8.8.8")), MmdbError);
   });
 
+  it("rejects reserved records that point into the separator", () => {
+    const db = countryDb();
+    const reserved = new MmdbReader(db).metadata.nodeCount + 1;
+    // Rewrite the root's left record (the IPv4 path) to nodeCount + 1.
+    db[0] = (reserved >> 16) & 0xff;
+    db[1] = (reserved >> 8) & 0xff;
+    db[2] = reserved & 0xff;
+    assert.throws(() => new MmdbReader(db).lookup(ipv4Bytes("8.8.8.8")), /out of range/);
+  });
+
+  it("bounds the values one decode may expand to through shared pointers", () => {
+    // Five nested maps of 16 entries, each entry a pointer to the level below:
+    // 16^5 values from a 300-byte record, far over the per-decode budget.
+    const data: number[] = [];
+    let below: number | null = null;
+    for (let level = 0; level < 5; level += 1) {
+      const start = data.length;
+      data.push((7 << 5) | 16);
+      for (let i = 0; i < 16; i += 1) {
+        data.push((2 << 5) | 1, 97 + i); // key "a".."p"
+        if (below === null) data.push((6 << 5) | 1, 1);
+        else data.push((1 << 5) | ((below >> 8) & 0x7), below & 0xff); // 11-bit pointer
+      }
+      below = start;
+    }
+    const record = 1 + 16 + below!; // nodeCount 1: both root records point at the top map
+    const node = [(record >> 16) & 0xff, (record >> 8) & 0xff, record & 0xff];
+    const meta = encode({
+      binary_format_major_version: 2,
+      ip_version: 6,
+      record_size: 24,
+      node_count: 1,
+      build_epoch: BUILD,
+      database_type: "DBIP-Country-Lite",
+    });
+    const marker = [0xab, 0xcd, 0xef, ...new TextEncoder().encode("MaxMind.com")];
+    const file = new Uint8Array([...node, ...node, ...Array(16).fill(0), ...data, ...marker, ...meta]);
+    assert.throws(() => new MmdbReader(file).lookup(ipv4Bytes("8.8.8.8")), /too many values/);
+  });
+
   it("rejects invalid address literals", () => {
     for (const bad of ["1.2.3", "256.1.1.1", "01.2.3.4", "a.b.c.d"]) {
       assert.throws(() => ipv4Bytes(bad), MmdbError, bad);
@@ -185,6 +226,33 @@ describe("database validation", () => {
       /private address/,
     );
     assert.throws(() => validateDatabase("country", new Uint8Array(64), NOW), /malformed/);
+    // A corrupt record at the private probe is a failure, not "absent".
+    const corrupt = countryDb({}, [{ ip: "10.0.0.0", prefix: 8, data: { country: { iso_code: "ZZ" } } }]);
+    const dataStart = new MmdbReader(corrupt).metadata.nodeCount * 6 + 16;
+    corrupt[corrupt.indexOf(0x5a, dataStart)] = 0xff; // invalid UTF-8 in the 10/8 record ("ZZ")
+    assert.throws(() => validateDatabase("country", corrupt, NOW), /malformed/);
+  });
+
+  it("cancels a download that exceeds the cap", async () => {
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await assert.rejects(
+      syncGeoip({
+        fetchImpl: (async () => new Response(endless)) as unknown as typeof fetch,
+        repository: new FakeRepo(),
+        now: NOW,
+        deadlineMs: Date.now() + 60_000,
+      }),
+      /size cap/,
+    );
+    assert.equal(cancelled, true, "the upstream body must be cancelled on overflow");
   });
 
   it("bounds decompression", async () => {
@@ -245,9 +313,11 @@ describe("geoip refresh", () => {
     const repo = new FakeRepo();
     repo.versions = ["2026-10"];
     const seen: Array<{ url: string; init?: RequestInit }> = [];
+    const countryGz = await gzip(countryDb());
+    const asnGz = await gzip(asnDb());
     const files = {
-      [releaseUrl("2026-11", "country")]: await gzip(countryDb()),
-      [releaseUrl("2026-11", "asn")]: await gzip(asnDb()),
+      [releaseUrl("2026-11", "country")]: countryGz,
+      [releaseUrl("2026-11", "asn")]: asnGz,
     };
     const result = await syncGeoip({ fetchImpl: fakeFetch(files, seen), repository: repo, now: NOW, deadlineMs: Date.now() + 60_000 });
     assert.equal(result.status, "stored");
@@ -258,8 +328,15 @@ describe("geoip refresh", () => {
       "insert:2026-11",
     ]);
     const release = repo.releases[0];
-    assert.match(release.country.gzSha256, /^[0-9a-f]{64}$/);
-    assert.notEqual(release.country.gzSha256, release.country.mmdbSha256);
+    // Ingest hands these to the sensor as the expected hashes: each must be the
+    // digest of exactly the stored (gz) and decompressed (mmdb) bytes.
+    const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+    assert.equal(release.country.gzSha256, sha(countryGz));
+    assert.equal(release.country.mmdbSha256, sha(countryDb()));
+    assert.equal(release.asn.gzSha256, sha(asnGz));
+    assert.equal(release.asn.mmdbSha256, sha(asnDb()));
+    assert.equal(release.country.gzBytes, countryGz.byteLength);
+    assert.equal(release.asn.gzBytes, asnGz.byteLength);
     assert.equal(release.asn.buildEpoch, BUILD);
     for (const call of seen) assert.equal(call.init?.redirect, "error", "redirects must not be followed");
   });

@@ -571,8 +571,11 @@ export function validateBatchPayload(
       if (typeof raw.src_as_org !== "string" || raw.src_as_org.length > MAX_AS_ORG_INPUT) {
         return { ok: false, error: `events[${i}].src_as_org must be a string <= ${MAX_AS_ORG_INPUT} chars` };
       }
-      // Third-party text: no control characters, single spaces, bounded length.
-      const cleaned = Array.from(stripControlChars(raw.src_as_org).replace(/\s+/g, " ").trim())
+      // Third-party text: no C0 or C1 control characters (the column check
+      // rejects both), single spaces, bounded length.
+      const cleaned = Array.from(
+        stripControlChars(raw.src_as_org).replace(/[\u0080-\u009f]/g, "").replace(/\s+/g, " ").trim(),
+      )
         .slice(0, MAX_AS_ORG_CHARS)
         .join("")
         .trim();

@@ -13,9 +13,14 @@ import { ipv4Bytes, MmdbError, MmdbReader } from "./mmdb.ts";
 
 export const DBIP_BASE_URL = "https://download.db-ip.com/free";
 export const GEOIP_BUCKET = "geoip";
-/** Compressed and uncompressed size caps (each file is about 5 MB / 9 MB today). */
-export const MAX_GZ_BYTES = 64 * 1024 * 1024;
-export const MAX_MMDB_BYTES = 128 * 1024 * 1024;
+/**
+ * Compressed and uncompressed size caps (each file is about 5 MB / 9 MB today).
+ * Peak live memory during the ASN step is both compressed files plus the ASN
+ * database twice (chunks and the joined copy): 2 x 32 + 2 x 64 = 192 MiB, under
+ * the 256 MB Edge Function limit.
+ */
+export const MAX_GZ_BYTES = 32 * 1024 * 1024;
+export const MAX_MMDB_BYTES = 64 * 1024 * 1024;
 /** Releases kept in the bucket; older ones are deleted. */
 export const KEEP_RELEASES = 3;
 
@@ -84,7 +89,11 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > cap) throw new Error("download exceeds the size cap");
+      if (total > cap) {
+        // Stop the transfer (or the gzip pipeline) now, not at its timeout.
+        await reader.cancel().catch(() => undefined);
+        throw new Error("download exceeds the size cap");
+      }
       chunks.push(value);
     }
   } finally {
@@ -158,7 +167,15 @@ export function validateDatabase(kind: GeoipKind, mmdb: Uint8Array, now: Date): 
       }
     }
   }
-  if (probe("10.0.0.1") !== null) throw new Error(`${kind} database maps a private address`);
+  // Only a missing record passes: a decode error or any value means the file
+  // is corrupt or maps private space.
+  let privateRecord: unknown;
+  try {
+    privateRecord = reader.lookup(ipv4Bytes("10.0.0.1"));
+  } catch (err) {
+    throw new Error(`${kind} database is malformed: ${err instanceof MmdbError ? err.message : "lookup error"}`);
+  }
+  if (privateRecord !== null) throw new Error(`${kind} database maps a private address`);
   return meta.buildEpoch;
 }
 

@@ -63,9 +63,11 @@ be checked against a guessed address, so the salt is a secret and the hash is
 retained only as long as the sanitized event (at least 30 days). Daily aggregates
 store counts, not hashes.
 
-`src_country`, `src_asn` (`AS<number>`), and `src_as_org` are derived on the
-sensor from a local DB-IP Lite database before the event is sent (ADR-029,
-#113). The address itself is still discarded at ingest after the HMAC.
+`src_country`, `src_asn` (`AS<number>`), and `src_as_org` are meant to be
+derived on the sensor from a local DB-IP Lite database before the event is
+sent (ADR-029, #113). The migration and ingest accept and store them; the
+shipper lookup is a separate change, and until it is deployed new events stay
+unlabeled. The address itself is still discarded at ingest after the HMAC.
 `enrichment_source` and `enrichment_db_version` record which database release
 produced the labels (NULL = not enriched). `src_network_type` (`cloud`,
 `hosting`, `unclassified`) comes from a short versioned ASN list at ingest
