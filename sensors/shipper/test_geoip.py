@@ -113,8 +113,8 @@ def asn_db(asn_for_8=15169, org_for_203="Example\x07 Hosting\n  K.K.", **meta) -
 
 def install_files(directory: Path, version: str, country: bytes, asn: bytes) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "country.mmdb").write_bytes(country)
-    (directory / "asn.mmdb").write_bytes(asn)
+    (directory / f"country-{version}.mmdb").write_bytes(country)
+    (directory / f"asn-{version}.mmdb").write_bytes(asn)
     (directory / "manifest.json").write_text(
         json.dumps(
             {
@@ -190,6 +190,16 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(MmdbError, "too many values"):
             MmdbReader(blob).lookup(packed("8.8.8.8"))
 
+    def test_bounds_data_copied_through_shared_pointers(self) -> None:
+        big = 60_000
+        string = bytes([(2 << 5) | 30]) + (big - 285).to_bytes(2, "big") + b"a" * big
+        head = bytes([(7 << 5) | 1, (2 << 5) | 1, 0x78, 29, 11 - 7, 100 - 29])  # {"x": [100 items]}
+        target = len(head) + 200
+        pointers = bytes([(1 << 5) | ((target >> 8) & 0x7), target & 0xFF]) * 100
+        blob = b"\xab\xcd\xefMaxMind.com" + head + pointers + string
+        with self.assertRaisesRegex(MmdbError, "too much data"):
+            MmdbReader(blob)
+
     def test_validation(self) -> None:
         validate_database("country", MmdbReader(country_db()))
         validate_database("asn", MmdbReader(asn_db()))
@@ -261,13 +271,17 @@ class StoreTests(unittest.TestCase):
 
     def test_a_damaged_or_partial_install_loads_nothing(self) -> None:
         install_files(self.dir, "2026-11", country_db(), asn_db())
-        (self.dir / "asn.mmdb").write_bytes(asn_db(asn_for_8=1))  # hash no longer matches
+        (self.dir / "asn-2026-11.mmdb").write_bytes(asn_db(asn_for_8=1))  # hash no longer matches
         store = GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest")
         self.assertIsNone(store.version)
         self.assertFalse(store.enrich({"src_ip": "8.8.8.8"}))
         self.assertEqual(store.status(), {"version": None})
         (self.dir / "manifest.json").unlink()
         self.assertIsNone(GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest").version)
+        for bad in ("null", "[]", '"2026-11"', "{", "1"):
+            (self.dir / "manifest.json").write_text(bad)
+            store = GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest")
+            self.assertIsNone(store.version, bad)
 
     def _offer(self, base: str, version: str = "2026-11", **file_overrides) -> dict:
         files = {}
@@ -315,6 +329,7 @@ class FileServer:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
         self.redirects: set[str] = set()
+        self.redirect_target_of = ""
         self.requests: list[str] = []
         outer = self
 
@@ -326,9 +341,18 @@ class FileServer:
                 outer.requests.append(self.path)
                 path = self.path.split("?")[0]
                 if path in outer.redirects:
+                    # Redirect to a working endpoint on this server, so a
+                    # followed redirect would succeed and be visible.
                     self.send_response(302)
-                    self.send_header("Location", "http://127.0.0.2/elsewhere")
+                    self.send_header("Location", f"{outer.base}/redirect-target")
                     self.end_headers()
+                    return
+                if path == "/redirect-target":
+                    body = outer.files.get(outer.redirect_target_of, b"")
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 body = outer.files.get(path)
                 if body is None:
@@ -351,7 +375,10 @@ class FileServer:
         # Ingest behavior.
         self.offer: dict | None = None
         self.reject_geoip_status = False
+        self.reject_host_health = False
         self.reject_labels = False
+        self.rate_limit_next = 0
+        self.truncate_next = 0
         self.received: list[dict] = []
 
     def handle_ingest(self, h: http.server.BaseHTTPRequestHandler) -> None:
@@ -369,6 +396,16 @@ class FileServer:
             return
         payload = json.loads(raw)
         status = payload.get("sensor_status") or {}
+        if self.rate_limit_next > 0:
+            self.rate_limit_next -= 1
+            h.send_response(429)
+            h.send_header("Retry-After", "1")
+            h.end_headers()
+            return
+        if self.reject_host_health and "host_health" in status:
+            h.send_response(400)
+            h.end_headers()
+            return
         if self.reject_geoip_status and "geoip" in status:
             h.send_response(400)
             h.end_headers()
@@ -382,6 +419,19 @@ class FileServer:
         if self.offer and "geoip" in status and status["geoip"].get("version") != self.offer["version"]:
             body["geoip_update"] = self.offer
         data = json.dumps(body).encode("utf-8")
+        if self.truncate_next > 0:
+            # Accepted, but the chunked body ends mid-chunk (http.client
+            # raises IncompleteRead, which is not an OSError).
+            self.truncate_next -= 1
+            h.protocol_version = "HTTP/1.1"
+            h.send_response(200)
+            h.send_header("Content-Type", "application/json")
+            h.send_header("Transfer-Encoding", "chunked")
+            h.end_headers()
+            h.wfile.write(b"40\r\n" + data[:5])
+            h.wfile.flush()
+            h.close_connection = True
+            return
         h.send_response(200)
         h.send_header("Content-Type", "application/json")
         h.send_header("Content-Length", str(len(data)))
@@ -459,10 +509,13 @@ class UpdateTests(unittest.TestCase):
     def test_refuses_redirects_and_backs_off_after_a_failure(self) -> None:
         store = GeoipStore(self.dir, self.ingest_url)
         offer = self.srv.publish("2026-11", country_db(), asn_db())
-        self.srv.redirects.add("/storage/v1/object/sign/geoip/dbip-lite/2026-11/country.mmdb.gz")
+        path = "/storage/v1/object/sign/geoip/dbip-lite/2026-11/country.mmdb.gz"
+        self.srv.redirects.add(path)
+        self.srv.redirect_target_of = path  # the target would serve the right bytes
         store.note_offer(offer)
         self.assertFalse(store.update_if_offered())
         self.assertEqual(store.update_failures, 1)
+        self.assertNotIn("/redirect-target", self.srv.requests, "the redirect must not be followed")
         self.srv.redirects.clear()
         store.note_offer(offer)
         self.assertFalse(store.update_if_offered(), "a failure backs off for an hour")
@@ -477,12 +530,31 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(store.update_if_offered())
         self.assertEqual(self.srv.requests, [])
 
-    def test_a_crash_before_the_manifest_is_written_loads_nothing(self) -> None:
+    def test_a_failed_install_keeps_the_previous_release(self) -> None:
+        from unittest import mock
+
         install_files(self.dir, "2026-10", country_db(), asn_db())
-        (self.dir / "asn.mmdb").write_bytes(asn_db(org_for_203="newer"))  # databases replaced
-        (self.dir / "manifest.json").unlink()  # manifest not yet written
         store = GeoipStore(self.dir, self.ingest_url)
-        self.assertIsNone(store.version)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db(org_for_203="newer")))
+        real_replace = geoip.os.replace
+
+        def failing_replace(src, dst):
+            if str(dst).endswith("asn-2026-11.mmdb"):
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        with mock.patch.object(geoip.os, "replace", side_effect=failing_replace):
+            self.assertFalse(store.update_if_offered())
+        self.assertEqual(store.version, "2026-10")
+        # A restart still loads the previous pair.
+        self.assertEqual(GeoipStore(self.dir, self.ingest_url).version, "2026-10")
+
+    def test_a_successful_install_removes_the_previous_pair(self) -> None:
+        install_files(self.dir, "2026-10", country_db(), asn_db())
+        store = GeoipStore(self.dir, self.ingest_url)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
+        self.assertTrue(store.update_if_offered())
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.mmdb")), ["asn-2026-11.mmdb", "country-2026-11.mmdb"])
 
 
 class ShipperEnrichmentTests(unittest.TestCase):
@@ -562,6 +634,52 @@ class ShipperEnrichmentTests(unittest.TestCase):
             statuses = [p.get("sensor_status") for p in self.srv.received if p.get("sensor_status")]
             self.assertTrue(statuses and all("geoip" not in s and "host_health" in s for s in statuses))
             self.assertGreater(shipper._geoip_disabled_until, time.monotonic())
+        finally:
+            shipper.close()
+
+    def test_a_rejected_host_health_keeps_the_geoip_report_and_offer(self) -> None:
+        self.srv.publish("2026-11", country_db(), asn_db())
+        self.srv.reject_host_health = True
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 6)])
+            self.assertTrue(shipper.flush_once())
+            delivered = self.srv.received[-1]["sensor_status"]
+            self.assertIn("geoip", delivered)
+            self.assertNotIn("host_health", delivered)
+            self.assertGreater(shipper._host_health_disabled_until, time.monotonic())
+            self.assertEqual(shipper._geoip_disabled_until, 0.0)
+            self.assertTrue(shipper.update_geoip(), "the offer on the narrowed send is kept")
+        finally:
+            shipper.close()
+
+    def test_a_truncated_accepted_response_does_not_fail_the_batch(self) -> None:
+        self.srv.publish("2026-11", country_db(), asn_db())
+        self.srv.truncate_next = 1
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 7)])
+            self.assertTrue(shipper.flush_once())
+            self.assertEqual(shipper.spool.count(), 0)
+        finally:
+            shipper.close()
+
+    def test_a_bare_retry_after_a_failure_records_a_clean_delivery(self) -> None:
+        install_files(self.config.geoip_dir, "2026-11", country_db(), asn_db())
+        self.srv.reject_labels = True
+        self.srv.rate_limit_next = 1
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 8)])
+            self.assertFalse(shipper.flush_once())  # 429
+            self.assertEqual(shipper.metrics.last_error, "http_429")
+            self.assertTrue(shipper.flush_once())  # 400 with labels, then bare OK
+            self.assertEqual(shipper.spool.count(), 0)
+            self.assertIsNone(shipper.metrics.last_error)
+            self.assertEqual(shipper.consecutive_failures, 0)
+            self.assertIsNone(shipper.metrics.last_retry_after_seconds)
+            self.assertIsNotNone(shipper.metrics.last_delivery_at)
+            self.assertEqual(shipper.metrics.enrichment_stripped, 1)
         finally:
             shipper.close()
 

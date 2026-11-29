@@ -640,9 +640,12 @@ the new event and status fields, so never update the shipper first.
 
 On the sensor (`SHIPPER_GEOIP_DIR`, default `/var/lib/attackarium/geoip`;
 empty disables enrichment) the shipper keeps `country.mmdb`, `asn.mmdb`, and
-`manifest.json` (about 18 MB). It loads them only when both files match the
-manifest hashes, so a partial update loads nothing and reports no version, and
-ingest offers the release again. After a shipper update, check:
+`manifest.json` (about 18 MB). Each release has its own files
+(`country-YYYY-MM.mmdb`, `asn-YYYY-MM.mmdb`), and the manifest, replaced
+atomically after both are written, selects the active pair. A failed install
+therefore leaves the previous release loadable. A damaged or mismatching pair
+loads nothing and reports no version, and ingest offers the release again.
+After a shipper update, check:
 
 - `shipper-metrics.json`: `geoip_version` is the newest release, and
   `geoip_update_failures` / `geoip_offers_rejected` stay at 0. `events_enriched`
@@ -653,9 +656,19 @@ ingest offers the release again. After a shipper update, check:
   source is a global address (private and documentation ranges stay NULL).
 
 A failed download or check keeps the current database, logs only "geoip update
-failed" (never the signed URL), and backs off for an hour. Roll back by
-deleting the directory and restarting the shipper: events are then sent
-without labels.
+failed" (never the signed URL), and backs off for an hour.
+
+Roll back: set `SHIPPER_GEOIP_DIR=` (empty) in `/etc/attackarium/shipper.env`
+and restart `attackarium-shipper`. That disables enrichment, the version report,
+and update offers, so new events are sent without labels. Deleting the
+directory alone is not a rollback, because the shipper would report no version
+and download the release again. Events already in the spool keep their labels
+and are still delivered (the observation is valid). If no further labels may be
+stored, clear them in Supabase after the spool drains, for example
+`update public.attack_events set src_country = null, src_asn = null,
+src_as_org = null, src_network_type = null, network_type_version = null,
+enrichment_source = null, enrichment_db_version = null where received_at >=
+'<rollback time>';`. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
 ### Conditions to check
 

@@ -48,6 +48,11 @@ MAX_STRING_BYTES = 64 * 1024
 # DB-IP records have under 100 values. Same as the server-side reader.
 MAX_VALUES_PER_DECODE = 20_000
 
+# String and bytes data one top-level decode may materialize, counting
+# pointer targets again (a shared string behind many pointers would otherwise
+# pass the value budget). Same as the server-side reader.
+MAX_BYTES_PER_DECODE = 4 * 1024 * 1024
+
 # Same caps as the refresh job (files are about 5 MB / 9 MB today).
 MAX_GZ_BYTES = 32 * 1024 * 1024
 MAX_MMDB_BYTES = 64 * 1024 * 1024
@@ -81,6 +86,7 @@ class _Decoder:
         self.pointer_base = pointer_base
         self.end = end
         self._budget = 0
+        self._bytes_budget = 0
 
     def _need(self, offset: int, length: int) -> None:
         if offset < self.pointer_base or length < 0 or offset + length > self.end:
@@ -89,7 +95,14 @@ class _Decoder:
     def decode_at(self, offset: int) -> Any:
         """Top-level entry: one bounded decode (metadata or one lookup result)."""
         self._budget = MAX_VALUES_PER_DECODE
+        self._bytes_budget = MAX_BYTES_PER_DECODE
         return self.decode(offset)[0]
+
+    def _charge_bytes(self, size: int) -> None:
+        """Charge string/bytes data before it is copied or decoded."""
+        self._bytes_budget -= size
+        if self._bytes_budget < 0:
+            raise MmdbError("record expands to too much data")
 
     def _uint(self, offset: int, length: int) -> int:
         self._need(offset, length)
@@ -150,6 +163,7 @@ class _Decoder:
             if size > MAX_STRING_BYTES:
                 raise MmdbError("string too long")
             self._need(pos, size)
+            self._charge_bytes(size)
             try:
                 text = self.buf[pos : pos + size].decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -164,6 +178,7 @@ class _Decoder:
             if size > MAX_STRING_BYTES:
                 raise MmdbError("bytes too long")
             self._need(pos, size)
+            self._charge_bytes(size)
             return bytes(self.buf[pos : pos + size]), pos + size
         if kind in (5, 6, 8):
             if size > (2 if kind == 5 else 4):
@@ -358,13 +373,15 @@ class GeoipStore:
             if not manifest_path.exists():
                 return
             manifest = json.loads(manifest_path.read_text(encoding="utf-8")[:4096])
+            if not isinstance(manifest, dict):
+                raise MmdbError("manifest is not an object")
             version = manifest.get("version")
             if not isinstance(version, str) or not VERSION_RE.match(version):
                 raise MmdbError("manifest version invalid")
             readers: dict[str, MmdbReader] = {}
             for kind in ("country", "asn"):
                 expected = manifest.get(f"{kind}_mmdb_sha256")
-                path = self.directory / f"{kind}.mmdb"
+                path = self.directory / self._file_name(kind, version)
                 if not isinstance(expected, str) or not SHA256_RE.match(expected):
                     raise MmdbError("manifest hash invalid")
                 if path.stat().st_size > MAX_MMDB_BYTES:
@@ -383,6 +400,11 @@ class GeoipStore:
             sys.stderr.write(f"geoip databases not loaded ({self.last_error})\n")
             return
         self._swap(version, readers["country"], readers["asn"])
+
+    @staticmethod
+    def _file_name(kind: str, version: str) -> str:
+        """Each release has its own files; the manifest selects the active pair."""
+        return f"{kind}-{version}.mmdb"
 
     def _swap(self, version: str, country: MmdbReader, asn: MmdbReader) -> None:
         self._country = country
@@ -550,33 +572,49 @@ class GeoipStore:
         return True
 
     def _install(self, offer: dict[str, Any], staged: dict[str, tuple[bytes, MmdbReader]]) -> None:
+        """Write the new pair under its own names, then switch the manifest.
+
+        The files of the current release are not touched until the manifest
+        (replaced atomically) points at the new pair, so a failure at any step
+        leaves the previous release loadable.
+        """
         self.directory.mkdir(mode=0o750, parents=True, exist_ok=True)
+        version = offer["version"]
         manifest = {
-            "version": offer["version"],
+            "version": version,
             "source": SOURCE,
             "country_mmdb_sha256": offer["files"]["country"]["mmdb_sha256"],
             "asn_mmdb_sha256": offer["files"]["asn"]["mmdb_sha256"],
         }
-        writes = [(f"{kind}.mmdb", data) for kind, (data, _r) in staged.items()]
-        writes.append(("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8")))
-        temps: list[tuple[Path, Path]] = []
-        for name, data in writes:
-            final = self.directory / name
+
+        def write_atomically(name: str, data: bytes) -> None:
             tmp = self.directory / f".{name}.tmp"
             with open(tmp, "wb") as fh:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
-            temps.append((tmp, final))
-        # Databases first, manifest last: a crash in between leaves a manifest
-        # that no longer matches, so the next start loads nothing and asks
-        # ingest again instead of using a mixed pair.
-        manifest_path = self.directory / "manifest.json"
-        if manifest_path.exists():
-            manifest_path.unlink()
-        for tmp, final in temps:
-            os.replace(tmp, final)
-        self._swap(offer["version"], staged["country"][1], staged["asn"][1])
+            os.replace(tmp, self.directory / name)
+
+        for kind, (data, _reader) in staged.items():
+            write_atomically(self._file_name(kind, version), data)
+        write_atomically("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8"))
+        try:
+            dir_fd = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+        self._swap(version, staged["country"][1], staged["asn"][1])
+        # The previous pair is no longer referenced: remove it.
+        keep = {self._file_name("country", version), self._file_name("asn", version)}
+        for old in self.directory.glob("*.mmdb"):
+            if old.name not in keep:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
 
     def status(self) -> dict[str, Any]:
         return {"version": self.version}

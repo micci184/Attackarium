@@ -18,6 +18,7 @@ import datetime as dt
 import hashlib
 import os
 import hmac
+import http.client
 import json
 import re
 import sqlite3
@@ -962,26 +963,41 @@ class EventShipper:
         # Blocks newer than sensor_status itself: an ingest that predates one
         # rejects only that block. Find out which one caused the 400 before
         # any other part of the status (undelivered overload counters) is
-        # given up.
-        for key, attr, label in (
-            ("geoip", "_geoip_disabled_until", "geoip"),
-            ("host_health", "_host_health_disabled_until", "host health"),
-        ):
-            if not (result[0] == "permanent_400" and status is not None and key in status):
-                continue
-            without = {k: v for k, v in status.items() if k != key}
-            narrowed = self._send_body(events, without or None, now_sec)
-            if narrowed[0] == "ok":
-                setattr(self, attr, time.monotonic() + STATUS_REJECT_BACKOFF_SECONDS)
-                sys.stderr.write(f"ingest rejected {key}; {label} reporting paused for 1 hour\n")
-                if "http_collector" in without:
-                    self._acknowledge_overload(without["http_collector"])
+        # given up: first each block alone against the full status (so an
+        # accepted block keeps flowing), then all of them together.
+        optional = [
+            (key, attr, label)
+            for key, attr, label in (
+                ("geoip", "_geoip_disabled_until", "geoip"),
+                ("host_health", "_host_health_disabled_until", "host health"),
+            )
+            if status is not None and key in status
+        ]
+        if result[0] == "permanent_400" and status is not None and optional:
+            attempts = [[entry] for entry in optional]
+            if len(optional) > 1:
+                attempts.append(optional)
+            for removed in attempts:
+                keys = {key for key, _attr, _label in removed}
+                without = {k: v for k, v in status.items() if k not in keys}
+                narrowed = self._send_body(events, without or None, now_sec)
+                if narrowed[0] == "ok":
+                    for key, attr, label in removed:
+                        setattr(self, attr, time.monotonic() + STATUS_REJECT_BACKOFF_SECONDS)
+                        sys.stderr.write(f"ingest rejected {key}; {label} reporting paused for 1 hour\n")
+                    if "http_collector" in without:
+                        self._acknowledge_overload(without["http_collector"])
+                    return narrowed
+                if narrowed[0] != "permanent_400":
+                    # Transient: the normal retry path takes over.
+                    return narrowed
+            # Every narrowing was still rejected: an event-level 400, or a
+            # problem in the remaining status. Continue without the optional
+            # blocks; the generic path below decides.
+            all_keys = {key for key, _attr, _label in optional}
+            status = {k: v for k, v in status.items() if k not in all_keys} or None
+            if status is None:
                 return narrowed
-            if narrowed[0] != "permanent_400" or not without:
-                # Transient, or an event-level 400 with no other status left:
-                # the normal retry and poison-pill paths take over.
-                return narrowed
-            status = without
             result = narrowed
         if result[0] == "permanent_400" and status is not None:
             # Never let the optional status block turn real events into poison
@@ -1071,7 +1087,9 @@ class EventShipper:
             if len(raw) > RESPONSE_MAX_BYTES:
                 return
             body = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError):
+        except (http.client.HTTPException, OSError, ValueError):
+            # The batch was accepted; the offer is optional (a truncated body
+            # must never fail delivery).
             return
         if isinstance(body, dict) and "geoip_update" in body and self.geoip is not None:
             self.geoip.note_offer(body["geoip_update"])
@@ -1135,6 +1153,13 @@ class EventShipper:
                     self.spool.delete_seqs(seqs)
                     self.metrics.batches_sent += 1
                     self.metrics.events_delivered += 1
+                    self._last_heartbeat_sec = current_sec
+                    self.consecutive_failures = 0
+                    self.metrics.last_error = None
+                    self.metrics.last_retry_after_seconds = None
+                    self.metrics.last_delivery_at = dt.datetime.now(dt.timezone.utc).isoformat().replace(
+                        "+00:00", "Z"
+                    )
                     return True
                 if bare is not None and bare[0] != "permanent_400":
                     # Transient: keep the event and retry later.
@@ -1162,6 +1187,9 @@ class EventShipper:
                         self.spool.delete_seqs([seq])
                         self.metrics.batches_sent += 1
                         self.metrics.events_delivered += 1
+                        self.metrics.last_delivery_at = dt.datetime.now(dt.timezone.utc).isoformat().replace(
+                            "+00:00", "Z"
+                        )
                     elif bare is not None and bare[0] != "permanent_400":
                         self._record_failure(f"http_{bare[1]}" if bare[1] else bare[0], bare[2])
                         return False
