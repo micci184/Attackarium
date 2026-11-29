@@ -19,10 +19,11 @@ describe("observation-jobs handler", () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { job: "cve-matching", eventsRead: 3 });
     assert.equal((await handleObservationJobs(req('{"job":"threat-intel"}'), env, run)).status, 200);
+    assert.equal((await handleObservationJobs(req('{"job":"geoip-refresh"}'), env, run)).status, 200);
     for (const body of [undefined, "{}", '{"job":"ops-alerts"}', '{"job":["cve-matching"]}', "nope"]) {
       assert.equal((await handleObservationJobs(req(body), env, run)).status, 400, String(body));
     }
-    assert.deepEqual(ran, ["cve-matching", "threat-intel"]);
+    assert.deepEqual(ran, ["cve-matching", "threat-intel", "geoip-refresh"]);
   });
 
   it("rejects bad credentials and refuses when the secret is unset, without running", async () => {

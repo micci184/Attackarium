@@ -8,6 +8,7 @@ import {
   validateBatchPayload,
   validateSensorStatus,
 } from "./schema.ts";
+import type { GeoipFile, GeoipRelease } from "../_shared/geoip/refresh.ts";
 
 const SENSOR_ID_REGEX = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{8,128}$/;
@@ -23,6 +24,23 @@ export interface IngestConfig {
   maxBatchEvents: number;
   rateLimitPerMinute: number;
   ipHashSalt?: string;
+}
+
+/** Signed URLs stay valid only long enough for one download. */
+export const GEOIP_URL_TTL_SECONDS = 600;
+
+export interface GeoipUpdateFile {
+  url: string;
+  gz_sha256: string;
+  mmdb_sha256: string;
+  gz_bytes: number;
+}
+
+/** Offered in a 200 response when a newer enrichment database exists (#113). */
+export interface GeoipUpdateOffer {
+  version: string;
+  source: "dbip-lite";
+  files: { country: GeoipUpdateFile; asn: GeoipUpdateFile };
 }
 
 export type CommitBatchResult =
@@ -64,6 +82,45 @@ export interface IngestRepository {
     receivedAtIso: string;
     health: HostHealthReport;
   }): Promise<void>;
+  /** Operator-only: which enrichment database the shipper has loaded (#113). */
+  recordSensorGeoip?(params: {
+    sensorId: string;
+    receivedAtIso: string;
+    version: string | null;
+  }): Promise<void>;
+  /** Newest validated enrichment database release, or null. */
+  latestGeoipRelease?(): Promise<GeoipRelease | null>;
+  /** Short-lived download URL for one stored release object. */
+  signGeoipObject?(object: string, expiresInSeconds: number): Promise<string>;
+}
+
+/**
+ * Offer a newer database only to shippers that report theirs (so older
+ * shippers never see the field), and only when it is strictly newer.
+ * Best effort: any failure means no offer this time, never a failed batch.
+ */
+export async function buildGeoipOffer(
+  repo: IngestRepository,
+  reportedVersion: string | null | undefined,
+): Promise<GeoipUpdateOffer | null> {
+  if (reportedVersion === undefined || !repo.latestGeoipRelease || !repo.signGeoipObject) {
+    return null;
+  }
+  const latest = await repo.latestGeoipRelease();
+  if (!latest || (reportedVersion !== null && latest.version <= reportedVersion)) {
+    return null;
+  }
+  const sign = async (file: GeoipFile): Promise<GeoipUpdateFile> => ({
+    url: await repo.signGeoipObject!(file.object, GEOIP_URL_TTL_SECONDS),
+    gz_sha256: file.gzSha256,
+    mmdb_sha256: file.mmdbSha256,
+    gz_bytes: file.gzBytes,
+  });
+  return {
+    version: latest.version,
+    source: "dbip-lite",
+    files: { country: await sign(latest.country), asn: await sign(latest.asn) },
+  };
 }
 
 const encoder = new TextEncoder();
@@ -358,10 +415,27 @@ export async function handleIngestRequest(
     }
   }
 
+  const geoipVersion = statusValidation.value.geoipVersion;
+  if (geoipVersion !== undefined && repo.recordSensorGeoip) {
+    try {
+      await repo.recordSensorGeoip({ sensorId, receivedAtIso, version: geoipVersion });
+    } catch {
+      console.error("record_sensor_geoip failed");
+    }
+  }
+  let geoipUpdate: GeoipUpdateOffer | null = null;
+  try {
+    geoipUpdate = await buildGeoipOffer(repo, geoipVersion);
+  } catch {
+    // Message only: a signed URL or key must never reach the logs.
+    console.error("geoip update offer failed");
+  }
+
   return jsonResponse(200, {
     request_id: requestId,
     accepted: events.length,
     inserted: commitResult.inserted,
     duplicates: events.length - commitResult.inserted,
+    ...(geoipUpdate ? { geoip_update: geoipUpdate } : {}),
   });
 }

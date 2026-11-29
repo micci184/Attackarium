@@ -10,6 +10,16 @@ import {
   type IngestConfig,
   type IngestRepository,
 } from "./core.ts";
+import type { GeoipRelease } from "../_shared/geoip/refresh.ts";
+import { SupabaseGeoipRepository } from "../_shared/geoip/supabase-repo.ts";
+
+// The newest release changes once a month; re-read it at most every 10 minutes
+// per isolate so ordinary batches add no extra query.
+const GEOIP_RELEASE_CACHE_MS = 10 * 60_000;
+let geoipReleaseCache: { atMs: number; release: GeoipRelease | null } | null = null;
+// A shipper that keeps failing to update is offered the release on every
+// batch; reuse a signed URL for half its lifetime instead of signing each time.
+const signedUrlCache = new Map<string, { atMs: number; url: string }>();
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
@@ -64,6 +74,7 @@ function createSupabaseRepository(): IngestRepository {
   const supabase = createClient(url, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  const geoip = new SupabaseGeoipRepository(url, serviceRoleKey, fetch);
 
   return {
     async commitBatch(params): Promise<CommitBatchResult> {
@@ -128,6 +139,34 @@ function createSupabaseRepository(): IngestRepository {
       if (error) {
         throw new Error(`record_sensor_host_health failed: ${error.code ?? "db_error"}`);
       }
+    },
+    async recordSensorGeoip(params): Promise<void> {
+      const { error } = await supabase.rpc("record_sensor_geoip", {
+        p_sensor_id: params.sensorId,
+        p_received_at: params.receivedAtIso,
+        p_version: params.version,
+      });
+      if (error) {
+        throw new Error(`record_sensor_geoip failed: ${error.code ?? "db_error"}`);
+      }
+    },
+    async latestGeoipRelease(): Promise<GeoipRelease | null> {
+      const nowMs = Date.now();
+      if (geoipReleaseCache && nowMs - geoipReleaseCache.atMs < GEOIP_RELEASE_CACHE_MS) {
+        return geoipReleaseCache.release;
+      }
+      const release = await geoip.latestRelease();
+      geoipReleaseCache = { atMs: nowMs, release };
+      return release;
+    },
+    async signGeoipObject(object, expiresInSeconds): Promise<string> {
+      const nowMs = Date.now();
+      const cached = signedUrlCache.get(object);
+      if (cached && nowMs - cached.atMs < (expiresInSeconds * 1000) / 2) return cached.url;
+      const url = await geoip.signObject(object, expiresInSeconds);
+      if (signedUrlCache.size > 16) signedUrlCache.clear();
+      signedUrlCache.set(object, { atMs: nowMs, url });
+      return url;
     },
   };
 }

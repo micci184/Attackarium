@@ -12,8 +12,8 @@ The first operator-managed sensor is planned for AWS **`us-east-1` (N. Virginia)
 
 | Table | Core fields | Constraints / notes |
 | --- | --- | --- |
-| `sensors` | `id`, `name`, `type`, `region`, `is_active`, `last_heartbeat_at`, `created_at` (Phase 1 ext: `monitored_services`, `last_error_at`, `last_error_summary`; #94: `last_patch_success_at`, operator-only, written by `record_sensor_patch_status` and not in `public_sensors`; #32: `host_health_reported_at`, `spool_utilization`, `opencanary_last_start_at`, `opencanary_starts_24h`, `opencanary_failed_modules`, `decoy_ports_missing`, operator-only, written by `record_sensor_host_health` and not in `public_sensors`) | No API secret stored in any public column |
-| `attack_events` | `id`, `sensor_id`, `observed_at`, `received_at`, `protocol`, `dst_port`, `event_type`, `attack_category` (Phase 1 ext), `src_ip_hash`, `src_country`, `src_asn`, `http_method`, `http_path_redacted`, `fingerprint`, `metadata` | `id` stable UUID for idempotent upsert; `sensor_id` FK. No `src_ip` column and no `raw_object_key`. `src_ip_hash` and `metadata` are PRIVATE. OpenCanary commands are stored only as `metadata.cmd_verb` (allowlisted verb or `OTHER`) and `metadata.cmd_length`, never as raw command text. Client IP headers such as `X-Forwarded-For` are never kept in `metadata.headers`. The HTTP `Host` header value is never kept (for IP-direct scans it is the sensor's own public address); only `metadata.host_kind` (`ip_literal`, `hostname`, or `absent`) is stored |
+| `sensors` | `id`, `name`, `type`, `region`, `is_active`, `last_heartbeat_at`, `created_at` (Phase 1 ext: `monitored_services`, `last_error_at`, `last_error_summary`; #94: `last_patch_success_at`, operator-only, written by `record_sensor_patch_status` and not in `public_sensors`; #32: `host_health_reported_at`, `spool_utilization`, `opencanary_last_start_at`, `opencanary_starts_24h`, `opencanary_failed_modules`, `decoy_ports_missing`, operator-only, written by `record_sensor_host_health` and not in `public_sensors`; #113: `geoip_version`, `geoip_reported_at`, operator-only, written by `record_sensor_geoip`) | No API secret stored in any public column |
+| `attack_events` | `id`, `sensor_id`, `observed_at`, `received_at`, `protocol`, `dst_port`, `event_type`, `attack_category` (Phase 1 ext), `src_ip_hash`, `src_country`, `src_asn`, `src_as_org`, `src_network_type`, `network_type_version`, `enrichment_source`, `enrichment_db_version` (#113), `http_method`, `http_path_redacted`, `fingerprint`, `metadata` | `id` stable UUID for idempotent upsert; `sensor_id` FK. No `src_ip` column and no `raw_object_key`. `src_ip_hash`, `metadata`, and the source labels (`src_country` through `enrichment_db_version`) are PRIVATE; the public views return NULL for per-event country/ASN. OpenCanary commands are stored only as `metadata.cmd_verb` (allowlisted verb or `OTHER`) and `metadata.cmd_length`, never as raw command text. Client IP headers such as `X-Forwarded-For` are never kept in `metadata.headers`. The HTTP `Host` header value is never kept (for IP-direct scans it is the sensor's own public address); only `metadata.host_kind` (`ip_literal`, `hostname`, or `absent`) is stored |
 | `daily_stats` | `date_utc`, `sensor_id`, `protocol`, `event_type`, `event_count`, `unique_source_count`, `updated_at` | Composite primary key; long-term aggregates only |
 | `event_aggregates` (Phase 1 ext) | `bucket_start`, `granularity` (`hour` / `day`), `sensor_id`, `protocol`, `attack_category`, `event_count`, `unique_source_count` | Supports 24h/7d/30d trends and day-over-day comparison without scanning raw events |
 | `observed_patterns` (Phase 1 ext) | `pattern_type` (`http_path` / `signature` / `attack_category`), `pattern_key`, `protocol`, `first_seen_at`, `last_seen_at`, `total_count` | Tracks representative HTTP paths and attack patterns. Lifetime values are derived from `pattern_daily_counts` |
@@ -63,9 +63,17 @@ be checked against a guessed address, so the salt is a secret and the hash is
 retained only as long as the sanitized event (at least 30 days). Daily aggregates
 store counts, not hashes.
 
-`src_country` and `src_asn` are optional derived labels. MVP does not add a GeoIP
-database. When a later approved step derives them, it must discard the address
-after derivation.
+`src_country`, `src_asn` (`AS<number>`), and `src_as_org` are derived on the
+sensor from a local DB-IP Lite database before the event is sent (ADR-029,
+#113). The address itself is still discarded at ingest after the HMAC.
+`enrichment_source` and `enrichment_db_version` record which database release
+produced the labels (NULL = not enriched). `src_network_type` (`cloud`,
+`hosting`, `unclassified`) comes from a short versioned ASN list at ingest
+(`network_type_version`); `unclassified` only means "not a listed cloud or
+hosting network". The labels describe the network, not the actor, and are not
+published per event (#88). `geoip_releases` (operator-only, RLS on, no
+policies) lists the validated monthly database files kept in the private
+`geoip` Storage bucket.
 
 The sensor spool may still contain `src_ip` until ingest acknowledges the batch
 or 24 hours pass, because hashing happens where the salt lives. Credentials and
