@@ -43,9 +43,14 @@ DATA_SECTION_SEPARATOR = 16
 MAX_DEPTH = 16
 MAX_CONTAINER_ENTRIES = 4096
 MAX_STRING_BYTES = 64 * 1024
+# Values one top-level decode may produce, counting values reached through
+# pointers again, so shared pointers cannot expand a crafted record. Real
+# DB-IP records have under 100 values. Same as the server-side reader.
+MAX_VALUES_PER_DECODE = 20_000
 
-MAX_GZ_BYTES = 64 * 1024 * 1024
-MAX_MMDB_BYTES = 128 * 1024 * 1024
+# Same caps as the refresh job (files are about 5 MB / 9 MB today).
+MAX_GZ_BYTES = 32 * 1024 * 1024
+MAX_MMDB_BYTES = 64 * 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 60.0
 # Signed URLs live 10 minutes; do not start a download close to expiry.
 OFFER_MAX_AGE_SECONDS = 480.0
@@ -69,14 +74,22 @@ class MmdbError(ValueError):
 
 
 class _Decoder:
+    """Reads are allowed only in [pointer_base, end): the section being decoded."""
+
     def __init__(self, buf: bytes, pointer_base: int, end: int) -> None:
         self.buf = buf
         self.pointer_base = pointer_base
         self.end = end
+        self._budget = 0
 
     def _need(self, offset: int, length: int) -> None:
-        if offset < 0 or length < 0 or offset + length > self.end:
+        if offset < self.pointer_base or length < 0 or offset + length > self.end:
             raise MmdbError("offset out of range")
+
+    def decode_at(self, offset: int) -> Any:
+        """Top-level entry: one bounded decode (metadata or one lookup result)."""
+        self._budget = MAX_VALUES_PER_DECODE
+        return self.decode(offset)[0]
 
     def _uint(self, offset: int, length: int) -> int:
         self._need(offset, length)
@@ -85,6 +98,9 @@ class _Decoder:
     def decode(self, offset: int, depth: int = 0) -> tuple[Any, int]:
         if depth > MAX_DEPTH:
             raise MmdbError("data nested too deeply")
+        self._budget -= 1
+        if self._budget < 0:
+            raise MmdbError("record expands to too many values")
         self._need(offset, 1)
         ctrl = self.buf[offset]
         pos = offset + 1
@@ -206,7 +222,7 @@ class MmdbReader:
         if marker < 0:
             raise MmdbError("metadata marker not found")
         meta_start = marker + len(METADATA_MARKER)
-        meta, _ = _Decoder(buf, meta_start, len(buf)).decode(meta_start)
+        meta = _Decoder(buf, meta_start, len(buf)).decode_at(meta_start)
         if not isinstance(meta, dict):
             raise MmdbError("metadata is not a map")
         database_type = meta.get("database_type")
@@ -270,9 +286,9 @@ class MmdbReader:
             return None
         if node < self.node_count:
             raise MmdbError("search ran past the address")
-        offset = self.search_tree_size + (node - self.node_count)
-        value, _ = self._data.decode(offset)
-        return value
+        # Reserved values (node_count+1 .. node_count+15) point into the
+        # separator and are rejected by the section bounds.
+        return self._data.decode_at(self.search_tree_size + (node - self.node_count))
 
 
 def validate_database(kind: str, reader: MmdbReader, now: float | None = None) -> None:

@@ -154,6 +154,42 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaises(MmdbError):
             MmdbReader(bytes(db)).lookup(packed("8.8.8.8"))
 
+    def test_rejects_reserved_records_that_point_into_the_separator(self) -> None:
+        db = bytearray(country_db())
+        reserved = MmdbReader(bytes(db)).node_count + 1
+        db[0:3] = reserved.to_bytes(3, "big")  # root's IPv4-side record
+        with self.assertRaisesRegex(MmdbError, "out of range"):
+            MmdbReader(bytes(db)).lookup(packed("8.8.8.8"))
+
+    def test_bounds_values_expanded_through_shared_pointers(self) -> None:
+        # Five nested 16-entry maps, each entry a pointer to the level below.
+        data = bytearray()
+        below = None
+        for _level in range(5):
+            start = len(data)
+            data.append((7 << 5) | 16)
+            for i in range(16):
+                data += bytes([(2 << 5) | 1, 97 + i])
+                if below is None:
+                    data += bytes([(6 << 5) | 1, 1])
+                else:
+                    data += bytes([(1 << 5) | ((below >> 8) & 0x7), below & 0xFF])
+            below = start
+        record = (1 + 16 + below).to_bytes(3, "big")
+        meta = _encode(
+            {
+                "binary_format_major_version": 2,
+                "ip_version": 6,
+                "record_size": 24,
+                "node_count": 1,
+                "build_epoch": BUILD,
+                "database_type": "DBIP-Country-Lite",
+            }
+        )
+        blob = record + record + bytes(16) + bytes(data) + b"\xab\xcd\xefMaxMind.com" + meta
+        with self.assertRaisesRegex(MmdbError, "too many values"):
+            MmdbReader(blob).lookup(packed("8.8.8.8"))
+
     def test_validation(self) -> None:
         validate_database("country", MmdbReader(country_db()))
         validate_database("asn", MmdbReader(asn_db()))
@@ -163,6 +199,11 @@ class ReaderTests(unittest.TestCase):
             validate_database("country", MmdbReader(country_db(build_epoch=BUILD - 200 * 86400)))
         with self.assertRaisesRegex(MmdbError, "known lookup"):
             validate_database("asn", MmdbReader(asn_db(asn_for_8=64512)))
+        corrupt = bytearray(country_db(extra=[("10.0.0.0", 8, {"country": {"iso_code": "ZZ"}})]))
+        start = MmdbReader(bytes(corrupt)).node_count * 6 + 16
+        corrupt[corrupt.index(b"ZZ", start)] = 0xFF  # invalid UTF-8 in the 10/8 record
+        with self.assertRaises(MmdbError):
+            validate_database("country", MmdbReader(bytes(corrupt)))
         with self.assertRaisesRegex(MmdbError, "private"):
             validate_database(
                 "country", MmdbReader(country_db(extra=[("10.0.0.0", 8, {"country": {"iso_code": "ZZ"}})]))
