@@ -1364,6 +1364,22 @@ class HostHealthReportTests(unittest.TestCase):
             sh.close()
         self.assertEqual(health["opencanary_failed_modules"], 2)
 
+    def test_abandoned_attempts_failures_are_not_credited_to_a_later_start(self) -> None:
+        sh = self.shipper()
+        try:
+            sh.ingest_jsonl_lines(
+                [
+                    # Killed mid-start: a failure, no running marker.
+                    self.oc_line("Failed to add service from class CanarySSH in opencanary.modules.ssh.", "2026-11-28 10:00:00.1"),
+                    self.oc_line("Failed to add service from class CanaryFTP in opencanary.modules.ftp.", "2026-11-28 11:00:00.1"),
+                    self.oc_line("Canary running!!!", "2026-11-28 11:00:00.3"),
+                ]
+            )
+            health = self.beat(sh)
+        finally:
+            sh.close()
+        self.assertEqual(health["opencanary_failed_modules"], 1)
+
     def test_excluded_older_marker_keeps_the_reported_starts_failures(self) -> None:
         sh = self.shipper()
         try:

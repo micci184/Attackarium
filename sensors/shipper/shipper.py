@@ -41,6 +41,9 @@ OPENCANARY_RUNNING_MSG = "Canary running!!!"
 OPENCANARY_START_WINDOW_SECONDS = 24 * 60 * 60
 OPENCANARY_MAX_TRACKED_STARTS = 200
 OPENCANARY_EARLIEST_START = "2024-01-01T00:00:00Z"  # ingest's lower bound
+# One startup logs its module lines and the running marker within about a
+# second; failures older than this belong to an abandoned attempt.
+OPENCANARY_ATTEMPT_WINDOW_SECONDS = 120
 PROC_NET_MAX_BYTES = 4 * 1024 * 1024
 TCP_LISTEN_STATE = "0A"
 def _iso_seconds(value: str) -> str:
@@ -616,7 +619,9 @@ class EventShipper:
             )
             if started not in self._oc_starts:
                 self._oc_starts = sorted({*self._oc_starts, started})[-OPENCANARY_MAX_TRACKED_STARTS:]
-                self._oc_failures[started] = len(self._oc_pending)
+                self._oc_failures[started] = self._failures_in_attempt(
+                    _parse_opencanary_timestamp(str(raw.get("utc_time") or ""))
+                )
                 self._oc_failures = {k: v for k, v in self._oc_failures.items() if k in self._oc_starts}
             # A replayed marker keeps the count recorded for that start.
             self._oc_pending = []
@@ -627,6 +632,30 @@ class EventShipper:
             {"starts": self._oc_starts, "failures": self._oc_failures, "pending": self._oc_pending},
         )
         return True
+
+    def _failures_in_attempt(self, marker_iso: str) -> int:
+        """Pending failures logged in this startup attempt (just before its marker).
+
+        A failure from an attempt that never reached the running marker (the
+        process was killed mid-start) is older than the window and dropped.
+        """
+        try:
+            marker = dt.datetime.fromisoformat(marker_iso.replace("Z", "+00:00"))
+        except ValueError:
+            return 0
+        earliest = marker - dt.timedelta(seconds=OPENCANARY_ATTEMPT_WINDOW_SECONDS)
+        count = 0
+        for identity in self._oc_pending:
+            logged_raw = identity.rpartition("|")[0]
+            try:
+                logged = dt.datetime.fromisoformat(
+                    _parse_opencanary_timestamp(logged_raw).replace("Z", "+00:00")
+                )
+            except ValueError:
+                continue
+            if earliest <= logged <= marker:
+                count += 1
+        return count
 
     def _listening_tcp_ports(self) -> set[int] | None:
         """Ports in LISTEN state from /proc/net/tcp*, or None if unreadable."""
