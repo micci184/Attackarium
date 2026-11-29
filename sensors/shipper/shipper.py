@@ -35,6 +35,13 @@ SPOOL_ALERT_RATIO = 0.70
 SPOOL_ALERT_REPEAT_SECONDS = 300.0
 PATCH_STATUS_MAX_BYTES = 4096
 STATUS_REJECT_BACKOFF_SECONDS = 3600.0
+# OpenCanary lifecycle (#32): its own startup lines, logtype LOG_BASE_MSG.
+OPENCANARY_MSG_LOGTYPE = 1001
+OPENCANARY_RUNNING_MSG = "Canary running!!!"
+OPENCANARY_START_WINDOW_SECONDS = 24 * 60 * 60
+OPENCANARY_MAX_TRACKED_STARTS = 200
+PROC_NET_MAX_BYTES = 4 * 1024 * 1024
+TCP_LISTEN_STATE = "0A"
 def _iso_seconds(value: str) -> str:
     """Normalize an ISO UTC timestamp to 'YYYY-MM-DDTHH:MM:SSZ' (ingest format)."""
     parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -92,6 +99,11 @@ class ShipperConfig:
     # Further collectors (the HTTPS collector on 443, #93), each with its own
     # metrics file. Their increases are added to the same overload report.
     collector_metrics_extra_paths: tuple[Path, ...] = ()
+    # TCP ports that must have a listener (OpenCanary decoys and collectors).
+    # Empty disables the listener check (reported as null).
+    expected_listen_ports: tuple[int, ...] = ()
+    # Host-namespace socket tables; world-readable, so no extra privilege.
+    proc_net_tcp_paths: tuple[Path, ...] = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
 
 
 @dataclass
@@ -108,6 +120,9 @@ class ShipperMetrics:
     # Overload reports whose window start had to be clamped into ingest's
     # accepted range (delivery delayed > 6 days): timing information was lost.
     overload_window_clamped: int = 0
+    # OpenCanary's own status lines (logtype 1001): read for the lifecycle
+    # report, never shipped as events.
+    lifecycle_messages: int = 0
     # Overload reports the ingest rejected (dropped so reporting continues).
     overload_reports_rejected: int = 0
 
@@ -504,6 +519,25 @@ class EventShipper:
             self._pending_overload = saved_pending
         self._spool_alert_active = False
         self._spool_notice_at: float | None = None
+        # OpenCanary starts seen in its log (#32), persisted so a shipper
+        # restart keeps the 24-hour history and the latest start's failures.
+        self._oc_starts: list[str] = []
+        self._oc_failed_modules = 0
+        self._oc_pending_failures = 0
+        saved_lifecycle = self.spool.get_state("opencanary_lifecycle")
+        if isinstance(saved_lifecycle, dict):
+            starts = saved_lifecycle.get("starts")
+            if isinstance(starts, list) and all(
+                isinstance(v, str) and PATCH_TIMESTAMP_RE.fullmatch(v) for v in starts
+            ):
+                self._oc_starts = sorted(starts)[-OPENCANARY_MAX_TRACKED_STARTS:]
+            for attr, key in (
+                ("_oc_failed_modules", "failed_modules"),
+                ("_oc_pending_failures", "pending_failures"),
+            ):
+                value = saved_lifecycle.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000:
+                    setattr(self, attr, value)
 
     def close(self) -> None:
         self.spool.close()
@@ -519,6 +553,8 @@ class EventShipper:
             except json.JSONDecodeError:
                 self.metrics.dropped_invalid += 1
                 continue
+            if self._note_opencanary_lifecycle(raw):
+                continue
             normalized = normalize_record(raw, self.config.sensor_id)
             if not normalized:
                 self.metrics.dropped_invalid += 1
@@ -530,6 +566,99 @@ class EventShipper:
             elif queued is None:
                 self.metrics.dropped_spool_full += 1
         return added
+
+    def _note_opencanary_lifecycle(self, raw: Any) -> bool:
+        """Consume an OpenCanary status line (logtype 1001); True if it was one.
+
+        These lines have no destination port and were always dropped as
+        events. OpenCanary writes them itself (attacker input never produces
+        logtype 1001), logging "Failed to ..." per module that did not start
+        and then "Canary running!!!" once the start finished.
+        """
+        if not isinstance(raw, dict) or "logtype" not in raw:
+            return False
+        try:
+            if int(raw["logtype"]) != OPENCANARY_MSG_LOGTYPE:
+                return False
+        except (TypeError, ValueError):
+            return False
+        self.metrics.lifecycle_messages += 1
+        logdata = raw.get("logdata")
+        msg = logdata.get("msg") if isinstance(logdata, dict) else None
+        text = msg.get("logdata") if isinstance(msg, dict) else None
+        if not isinstance(text, str):
+            return True
+        if text.startswith("Failed to "):
+            self._oc_pending_failures = min(self._oc_pending_failures + 1, 1000)
+        elif text == OPENCANARY_RUNNING_MSG:
+            started = _iso_seconds(
+                _parse_opencanary_timestamp(str(raw.get("utc_time") or ""))
+            )
+            self._oc_starts = sorted({*self._oc_starts, started})[-OPENCANARY_MAX_TRACKED_STARTS:]
+            self._oc_failed_modules = self._oc_pending_failures
+            self._oc_pending_failures = 0
+        else:
+            return True
+        self.spool.set_state(
+            "opencanary_lifecycle",
+            {
+                "starts": self._oc_starts,
+                "failed_modules": self._oc_failed_modules,
+                "pending_failures": self._oc_pending_failures,
+            },
+        )
+        return True
+
+    def _listening_tcp_ports(self) -> set[int] | None:
+        """Ports in LISTEN state from /proc/net/tcp*, or None if unreadable."""
+        ports: set[int] = set()
+        read_any = False
+        for path in self.config.proc_net_tcp_paths:
+            try:
+                with path.open("rb") as fp:
+                    raw = fp.read(PROC_NET_MAX_BYTES)
+            except OSError:
+                continue
+            read_any = True
+            for line in raw.decode("ascii", errors="replace").splitlines()[1:]:
+                fields = line.split()
+                if len(fields) < 4 or fields[3] != TCP_LISTEN_STATE:
+                    continue
+                _addr, sep, port_hex = fields[1].rpartition(":")
+                if not sep:
+                    continue
+                try:
+                    ports.add(int(port_hex, 16))
+                except ValueError:
+                    continue
+        return ports if read_any else None
+
+    def _host_health(self) -> dict[str, Any]:
+        """Operator-only host health for ingest (#32)."""
+        now = self._utcnow()
+        cutoff = (now - dt.timedelta(seconds=OPENCANARY_START_WINDOW_SECONDS)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        latest_ok = (now + dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Ignore starts stamped in the future (clock skew); ingest rejects them.
+        starts = [s for s in self._oc_starts if s <= latest_ok]
+        missing: list[int] | None = None
+        if self.config.expected_listen_ports:
+            listening = self._listening_tcp_ports()
+            if listening is None:
+                # Cannot tell; report every expected port missing rather than
+                # silently passing the check.
+                missing = sorted(set(self.config.expected_listen_ports))[:32]
+            else:
+                missing = sorted(set(self.config.expected_listen_ports) - listening)[:32]
+        spool = self.spool_status()["spool_utilization"]
+        return {
+            "spool_utilization": min(max(float(spool), 0.0), 2.0),
+            "opencanary_last_start_at": starts[-1] if starts else None,
+            "opencanary_starts_24h": sum(1 for s in starts if s >= cutoff),
+            "opencanary_failed_modules": self._oc_failed_modules,
+            "decoy_ports_missing": missing,
+        }
 
     def next_backoff_seconds(self) -> float:
         if self.consecutive_failures <= 0:
@@ -745,6 +874,7 @@ class EventShipper:
                 # is recorded (for example after restoring a pre-patch
                 # snapshot), so the console never keeps an older success.
                 status["patch_last_success_at"] = self._read_patch_last_success_at()
+            status["host_health"] = self._host_health()
             collector_block = self._collector_status()
             if collector_block is not None:
                 status["http_collector"] = collector_block
@@ -981,6 +1111,7 @@ class EventShipper:
             "last_delivery_at": self.metrics.last_delivery_at,
             "overload_window_clamped": self.metrics.overload_window_clamped,
             "overload_reports_rejected": self.metrics.overload_reports_rejected,
+            "lifecycle_messages": self.metrics.lifecycle_messages,
         }
 
     def ingest_jsonl_file(self, path: Path, max_bytes: int = 1024 * 1024) -> int:
@@ -1060,6 +1191,20 @@ def main() -> None:
         ).split(",")
         if item.strip()
     ]
+    expected_ports: list[int] = []
+    for item in os.environ.get(
+        "SHIPPER_EXPECTED_LISTEN_PORTS", "21,22,23,80,3306,6379"
+    ).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            port = int(item)
+        except ValueError:
+            raise SystemExit("SHIPPER_EXPECTED_LISTEN_PORTS must list TCP ports 1..65535") from None
+        if not 1 <= port <= 65535:
+            raise SystemExit("SHIPPER_EXPECTED_LISTEN_PORTS must list TCP ports 1..65535")
+        expected_ports.append(port)
     cfg = ShipperConfig(
         sensor_id=sensor_id,
         hmac_secret=secret,
@@ -1092,6 +1237,7 @@ def main() -> None:
             ).split(",")
             if item.strip()
         ),
+        expected_listen_ports=tuple(expected_ports),
     )
     metrics_path = Path(
         os.environ.get("SHIPPER_METRICS_PATH", "/var/lib/attackarium/shipper-metrics.json")

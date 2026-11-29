@@ -25,7 +25,15 @@ export type AllowedProtocol =
   | "other";
 
 const ALLOWED_TOP_LEVEL_KEYS = new Set(["events", "sensor_status"]);
-const ALLOWED_SENSOR_STATUS_KEYS = new Set(["patch_last_success_at", "http_collector"]);
+const ALLOWED_SENSOR_STATUS_KEYS = new Set(["patch_last_success_at", "http_collector", "host_health"]);
+const ALLOWED_HOST_HEALTH_KEYS = new Set([
+  "spool_utilization",
+  "opencanary_last_start_at",
+  "opencanary_starts_24h",
+  "opencanary_failed_modules",
+  "decoy_ports_missing",
+]);
+const MAX_MISSING_PORTS = 32;
 const ALLOWED_HTTP_COLLECTOR_KEYS = new Set(["rejected", "deadline_cut", "window_start", "window_end"]);
 const MAX_OVERLOAD_COUNT = 10_000_000;
 // Strict UTC ISO-8601 (what the shipper emits), e.g. 2026-11-25T07:00:17Z.
@@ -51,6 +59,20 @@ export interface SensorStatusReport {
     windowStart: string;
     windowEnd: string;
   } | null;
+  /**
+   * Host health (#32): spool usage, OpenCanary starts, and expected TCP ports
+   * with no listener. null = not reported (older shippers).
+   */
+  hostHealth: HostHealthReport | null;
+}
+
+export interface HostHealthReport {
+  spoolUtilization: number;
+  opencanaryLastStartAt: string | null;
+  opencanaryStarts24h: number;
+  opencanaryFailedModules: number;
+  /** null = the listener check is disabled on the sensor. */
+  decoyPortsMissing: number[] | null;
 }
 
 /** True only for a real UTC calendar date/time (rejects 2026-02-30 and similar). */
@@ -80,7 +102,12 @@ export function validateSensorStatus(
   payload: unknown,
   nowMs: number = Date.now(),
 ): ValidationResult<SensorStatusReport> {
-  const none: SensorStatusReport = { reported: false, patchLastSuccessAt: null, httpCollector: null };
+  const none: SensorStatusReport = {
+    reported: false,
+    patchLastSuccessAt: null,
+    httpCollector: null,
+    hostHealth: null,
+  };
   if (!isPlainObject(payload) || !("sensor_status" in payload)) {
     return { ok: true, value: none };
   }
@@ -149,7 +176,67 @@ export function validateSensorStatus(
     };
   }
 
+  if ("host_health" in raw) {
+    const parsed = validateHostHealth(raw.host_health, nowMs);
+    if (!parsed.ok) return parsed;
+    result.hostHealth = parsed.value;
+  }
+
   return { ok: true, value: result };
+}
+
+function validateHostHealth(raw: unknown, nowMs: number): ValidationResult<HostHealthReport> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: "sensor_status.host_health must be an object" };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_HOST_HEALTH_KEYS.has(key)) {
+      return { ok: false, error: `sensor_status.host_health contains unexpected field: ${key}` };
+    }
+  }
+  const spool = raw.spool_utilization;
+  if (typeof spool !== "number" || !Number.isFinite(spool) || spool < 0 || spool > 2) {
+    return { ok: false, error: "sensor_status.host_health.spool_utilization must be a number in 0..2" };
+  }
+  const isSmallInt = (v: unknown, max: number): v is number =>
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
+  if (!isSmallInt(raw.opencanary_starts_24h, 100_000) || !isSmallInt(raw.opencanary_failed_modules, 1000)) {
+    return { ok: false, error: "sensor_status.host_health OpenCanary counts must be small non-negative integers" };
+  }
+  let lastStart: string | null = null;
+  const start = raw.opencanary_last_start_at;
+  if (start !== null) {
+    if (typeof start !== "string" || !isStrictUtcTimestamp(start)) {
+      return { ok: false, error: "sensor_status.host_health.opencanary_last_start_at must be a UTC ISO timestamp or null" };
+    }
+    const startMs = Date.parse(start);
+    if (startMs > nowMs + 5 * 60_000 || startMs < Date.parse("2024-01-01T00:00:00Z")) {
+      return { ok: false, error: "sensor_status.host_health.opencanary_last_start_at is out of range" };
+    }
+    lastStart = new Date(startMs).toISOString();
+  }
+  let missing: number[] | null = null;
+  const ports = raw.decoy_ports_missing;
+  if (ports !== null) {
+    if (
+      !Array.isArray(ports) ||
+      ports.length > MAX_MISSING_PORTS ||
+      !ports.every((p) => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535)
+    ) {
+      return { ok: false, error: "sensor_status.host_health.decoy_ports_missing must be a short list of TCP ports or null" };
+    }
+    missing = [...new Set(ports as number[])].sort((a, b) => a - b);
+  }
+  return {
+    ok: true,
+    value: {
+      spoolUtilization: spool,
+      opencanaryLastStartAt: lastStart,
+      opencanaryStarts24h: raw.opencanary_starts_24h,
+      opencanaryFailedModules: raw.opencanary_failed_modules,
+      decoyPortsMissing: missing,
+    },
+  };
 }
 
 function isStrictUtcTimestamp(value: string): boolean {

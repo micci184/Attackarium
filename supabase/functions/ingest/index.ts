@@ -115,6 +115,20 @@ function createSupabaseRepository(): IngestRepository {
         throw new Error(`record_sensor_patch_status failed: ${error.code ?? "db_error"}`);
       }
     },
+    async recordSensorHostHealth(params): Promise<void> {
+      const { error } = await supabase.rpc("record_sensor_host_health", {
+        p_sensor_id: params.sensorId,
+        p_received_at: params.receivedAtIso,
+        p_spool_utilization: params.health.spoolUtilization,
+        p_opencanary_last_start_at: params.health.opencanaryLastStartAt,
+        p_opencanary_starts_24h: params.health.opencanaryStarts24h,
+        p_opencanary_failed_modules: params.health.opencanaryFailedModules,
+        p_decoy_ports_missing: params.health.decoyPortsMissing,
+      });
+      if (error) {
+        throw new Error(`record_sensor_host_health failed: ${error.code ?? "db_error"}`);
+      }
+    },
   };
 }
 

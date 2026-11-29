@@ -8,7 +8,7 @@ import {
   type IngestConfig,
   type IngestRepository,
 } from "./core.ts";
-import type { NormalizedAttackEvent } from "./schema.ts";
+import type { HostHealthReport, NormalizedAttackEvent } from "./schema.ts";
 import { generateSyntheticBatch } from "./synthetic.ts";
 
 class InMemoryIngestRepo implements IngestRepository {
@@ -85,6 +85,17 @@ class InMemoryIngestRepo implements IngestRepository {
 
   patchStatus = new Map<string, { patchLastSuccessAtIso: string | null; receivedAtIso: string }>();
   failStatus = false;
+  hostHealth: Array<{ sensorId: string; receivedAtIso: string; health: HostHealthReport }> = [];
+  failHostHealth = false;
+
+  async recordSensorHostHealth(params: {
+    sensorId: string;
+    receivedAtIso: string;
+    health: HostHealthReport;
+  }): Promise<void> {
+    if (this.failHostHealth) throw new Error("Simulated host health RPC failure");
+    this.hostHealth.push(params);
+  }
 
   async recordSensorStatus(params: {
     sensorId: string;
@@ -873,5 +884,103 @@ describe("ingest sensor_status.http_collector (overload coverage, #95)", () => {
     assert.equal(out.inserted, 0);
     assert.equal(out.duplicates, 2);
     assert.equal(repo.overloads.length, 1);
+  });
+});
+
+describe("ingest sensor_status.host_health (spool and OpenCanary liveness, #32)", () => {
+  const health = {
+    spool_utilization: 0.0312,
+    opencanary_last_start_at: "2026-11-21T09:30:00Z",
+    opencanary_starts_24h: 2,
+    opencanary_failed_modules: 0,
+    decoy_ports_missing: [23, 22, 23],
+  };
+
+  it("records host health after the batch commits, ports sorted and unique", async () => {
+    const repo = new InMemoryIngestRepo();
+    const req = await makeSignedRequest({
+      body: JSON.stringify({ events: [], sensor_status: { host_health: health } }),
+      requestId: "req-health-001",
+    });
+    assert.equal((await handleIngestRequest(req, makeConfig(), repo, BASE_NOW_MS)).status, 200);
+    assert.deepEqual(repo.hostHealth, [
+      {
+        sensorId: "sensor-dev-01",
+        receivedAtIso: new Date(BASE_NOW_MS).toISOString(),
+        health: {
+          spoolUtilization: 0.0312,
+          opencanaryLastStartAt: "2026-11-21T09:30:00.000Z",
+          opencanaryStarts24h: 2,
+          opencanaryFailedModules: 0,
+          decoyPortsMissing: [22, 23],
+        },
+      },
+    ]);
+    // Host health alone does not touch patch status.
+    assert.equal(repo.patchStatus.size, 0);
+  });
+
+  it("accepts nulls for an unseen start and a disabled listener check", async () => {
+    const repo = new InMemoryIngestRepo();
+    const req = await makeSignedRequest({
+      body: JSON.stringify({
+        events: [],
+        sensor_status: { host_health: { ...health, opencanary_last_start_at: null, decoy_ports_missing: null } },
+      }),
+      requestId: "req-health-null",
+    });
+    assert.equal((await handleIngestRequest(req, makeConfig(), repo, BASE_NOW_MS)).status, 200);
+    assert.equal(repo.hostHealth[0]?.health.opencanaryLastStartAt, null);
+    assert.equal(repo.hostHealth[0]?.health.decoyPortsMissing, null);
+  });
+
+  it("rejects malformed host health without committing", async () => {
+    const bad: unknown[] = [
+      "x",
+      { ...health, extra: 1 },
+      { ...health, spool_utilization: -0.1 },
+      { ...health, spool_utilization: 3 },
+      { ...health, spool_utilization: "0.5" },
+      { ...health, opencanary_starts_24h: 1.5 },
+      { ...health, opencanary_failed_modules: -1 },
+      { ...health, opencanary_last_start_at: "2026-11-21T09:30:00+09:00" },
+      { ...health, opencanary_last_start_at: "2026-11-21T11:00:00Z" },
+      { ...health, decoy_ports_missing: [0] },
+      { ...health, decoy_ports_missing: ["22"] },
+      { ...health, decoy_ports_missing: Array.from({ length: 33 }, (_, i) => i + 1) },
+      { spool_utilization: 0.1 },
+    ];
+    for (const [i, hh] of bad.entries()) {
+      const repo = new InMemoryIngestRepo();
+      const req = await makeSignedRequest({
+        body: JSON.stringify({ events: [], sensor_status: { host_health: hh } }),
+        requestId: `req-health-bad-${i}`,
+      });
+      const res = await handleIngestRequest(req, makeConfig(), repo, BASE_NOW_MS);
+      assert.equal(res.status, 400, JSON.stringify(hh));
+      assert.equal(repo.receipts.size, 0);
+      assert.equal(repo.hostHealth.length, 0);
+    }
+  });
+
+  it("does not record host health for a replayed request", async () => {
+    const repo = new InMemoryIngestRepo();
+    const body = JSON.stringify({ events: [], sensor_status: { host_health: health } });
+    await handleIngestRequest(await makeSignedRequest({ body, requestId: "req-health-replay" }), makeConfig(), repo, BASE_NOW_MS);
+    repo.hostHealth = [];
+    const res = await handleIngestRequest(await makeSignedRequest({ body, requestId: "req-health-replay" }), makeConfig(), repo, BASE_NOW_MS);
+    assert.equal(res.status, 409);
+    assert.equal(repo.hostHealth.length, 0);
+  });
+
+  it("a host health RPC failure never fails the committed batch", async () => {
+    const repo = new InMemoryIngestRepo();
+    repo.failHostHealth = true;
+    const req = await makeSignedRequest({
+      body: JSON.stringify({ events: generateSyntheticBatch(BASE_NOW_MS, 1), sensor_status: { host_health: health } }),
+      requestId: "req-health-rpcfail",
+    });
+    assert.equal((await handleIngestRequest(req, makeConfig(), repo, BASE_NOW_MS)).status, 200);
+    assert.equal(repo.events.size, 1);
   });
 });
