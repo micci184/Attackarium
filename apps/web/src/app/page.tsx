@@ -7,7 +7,7 @@ import { PROTOCOL_COLORS, ProtocolBadge } from "@/components/protocol-badge";
 import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 import { PageHeader, Panel, PanelHeader } from "@/components/ui";
 import { VolumeChart } from "@/components/volume-chart";
-import { WorldGeoMap } from "@/components/world-geo-map";
+import { SourceContextPanels } from "@/components/source-context-panels";
 import {
   formatCount,
   formatEventTypeLabel,
@@ -17,6 +17,7 @@ import {
   safeDisplayText,
 } from "@/lib/format";
 import { getOverviewData } from "@/lib/observatory";
+import { sourceContextMapTotals } from "@/lib/source-context";
 import { buildWorldMapData } from "@/lib/world-map";
 
 function formatPriorWindow(current: number, prior: number): string {
@@ -33,7 +34,8 @@ export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
   const data = await getOverviewData();
-  const worldMapData = buildWorldMapData(data.regionTotals24h);
+  // Countries the map can actually draw (a valid code may have no shape or marker).
+  const overviewMapCount = buildWorldMapData(sourceContextMapTotals(data.sourceContext1d)).totalMapped;
   const hasRegionOrAsn = data.recentEvents.some(
     (ev) => Boolean(ev.src_country) || Boolean(ev.src_asn),
   );
@@ -328,7 +330,7 @@ export default async function ActivityPage() {
         httpPaths={data.httpPaths24h}
         sampledNote={
           data.is24hBreakdownSampled
-            ? `Region and port breakdowns use the latest ${formatCount(data.sampled24hCount)} events. Protocol and category totals use the full UTC-hour rollup. HTTP paths list paths seen in this window; their counts are all-time totals, not 24-hour counts.`
+            ? "Protocol and category totals use the full UTC-hour rollup. HTTP paths list paths seen in this window; their counts are all-time totals, not 24-hour counts. Source countries count distinct sources over the last complete UTC day."
             : null
         }
       />
@@ -416,17 +418,9 @@ export default async function ActivityPage() {
         </div>
       </Panel>
 
-      {/* Optional GeoIP map only when real region data is available */}
-      {worldMapData.totalMapped > 0 ? (
-        <WorldGeoMap
-          data={worldMapData}
-          title="Observed Source Regions (24h · GeoIP Estimate)"
-          subtitle={
-            data.is24hBreakdownSampled
-              ? `Secondary view from the latest ${formatCount(data.sampled24hCount)} sampled events (raw IPs excluded)`
-              : "Secondary country/region view. Raw IPs and exact locations are excluded."
-          }
-        />
+      {/* Source countries: last complete UTC day, k-thresholded (#113 A5) */}
+      {data.sourceContext1d.status === "unavailable" || overviewMapCount > 0 ? (
+        <SourceContextPanels context={data.sourceContext1d} showLists={false} />
       ) : null}
 
       {/* 8. Sensor Status & Observation Coverage */}

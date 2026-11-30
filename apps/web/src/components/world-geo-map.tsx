@@ -8,6 +8,10 @@ interface WorldGeoMapProps {
   data: WorldMapData;
   title?: string;
   subtitle?: string;
+  /** Plural unit for counts, e.g. "events" or "sources". */
+  unitLabel?: string;
+  /** Text under the map (methodology or attribution). */
+  footnote?: React.ReactNode;
 }
 
 const SCALE_COLORS = [
@@ -39,6 +43,8 @@ export function WorldGeoMap({
   data,
   title = "Observed Source Regions (GeoIP Estimate)",
   subtitle = "Country/region-level choropleth heatmap (raw IPs and exact coordinates are never exposed)",
+  unitLabel = "events",
+  footnote = "GeoIP approximation only (includes proxies and VPS hosts; does not identify who is behind a source)",
 }: WorldGeoMapProps) {
   const [hovered, setHovered] = useState<InspectedRegion | null>(null);
   const [pinned, setPinned] = useState<InspectedRegion | null>(null);
@@ -165,7 +171,7 @@ export function WorldGeoMap({
                   role={country.count > 0 ? "button" : undefined}
                   aria-pressed={country.count > 0 ? isPinned : undefined}
                   tabIndex={country.count > 0 ? 0 : -1}
-                  aria-label={`${country.name} (${country.code}): ${country.count} events`}
+                  aria-label={`${country.name} (${country.code}): ${country.count} ${unitLabel}`}
                   onClick={() => togglePinned(region)}
                   onKeyDown={(e) => handleRegionKeyDown(e, region)}
                   onMouseEnter={() => setHovered(region)}
@@ -201,7 +207,7 @@ export function WorldGeoMap({
                     role="button"
                     aria-pressed={isPinned}
                     tabIndex={0}
-                    aria-label={`${marker.name} (${marker.code}): ${marker.count} events`}
+                    aria-label={`${marker.name} (${marker.code}): ${marker.count} ${unitLabel}`}
                     onClick={() => togglePinned(region)}
                     onKeyDown={(e) => handleRegionKeyDown(e, region)}
                     onMouseEnter={() => setHovered(region)}
@@ -218,7 +224,7 @@ export function WorldGeoMap({
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5 text-[11px] text-slate-500">
         <div className="flex items-center gap-2">
-          <span>Volume:</span>
+          <span className="capitalize">{unitLabel}:</span>
           <span className="font-mono tabular-nums text-slate-700">0</span>
           <div className="flex items-center gap-0.5" aria-hidden="true">
             {SCALE_COLORS.map((color) => (
@@ -233,9 +239,7 @@ export function WorldGeoMap({
             {data.maxCount.toLocaleString("en-US")}
           </span>
         </div>
-        <span>
-          GeoIP approximation only (includes proxies/VPS; does not identify actual attacker origin)
-        </span>
+        <span>{footnote}</span>
       </div>
     </Panel>
   );

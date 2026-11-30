@@ -302,3 +302,50 @@ export const MOCK_DAILY_STATS: PublicDailyStat[] = [
   { date_utc: "2026-11-21", sensor_id: "sensor-synthetic-01", protocol: "http", event_type: "http_cms_probe", event_count: 138, unique_source_count: 40 },
   { date_utc: "2026-11-21", sensor_id: "sensor-synthetic-01", protocol: "https", event_type: "http_env_probe", event_count: 64, unique_source_count: 23 },
 ];
+
+// Synthetic public_source_context rows (#113 A5). ASNs use the documentation
+// range (RFC 5398) so no real network is named.
+function mockSourceContextRows(
+  windowDays: 1 | 7 | 30,
+  windowStart: string,
+  scale: number,
+): Array<Record<string, unknown>> {
+  const row = (
+    dimension: string,
+    key: string,
+    sources: number,
+    asOrg: string | null = null,
+  ) => ({
+    window_days: windowDays,
+    window_start: windowStart,
+    window_end: "2026-11-21",
+    dimension,
+    dimension_key: key,
+    as_org: asOrg,
+    event_count: sources * scale * 6,
+    unique_source_count: sources * scale,
+  });
+  return [
+    row("country", "US", 14),
+    row("country", "CN", 9),
+    row("country", "NL", 6),
+    row("country", "DE", 4),
+    row("country", "other", 5),
+    row("asn", "AS64496", 11, "Example Cloud A"),
+    row("asn", "AS64497", 7, "Example Hosting B"),
+    row("asn", "AS64498", 4, "Example Network C"),
+    row("asn", "other", 16),
+    row("network_type", "cloud", 13),
+    row("network_type", "hosting", 9),
+    row("network_type", "unclassified", 16),
+    row("country", "total", 38),
+    row("asn", "total", 38),
+    row("network_type", "total", 38),
+  ];
+}
+
+export const MOCK_SOURCE_CONTEXT_ROWS: Array<Record<string, unknown>> = [
+  ...mockSourceContextRows(1, "2026-11-20", 1),
+  ...mockSourceContextRows(7, "2026-11-14", 4),
+  ...mockSourceContextRows(30, "2026-10-22", 12),
+];

@@ -8,6 +8,7 @@ import {
   MOCK_REFERENCE_NOW_MS,
   MOCK_SENSORS,
   MOCK_SENSOR_STATUS_EVENTS,
+  MOCK_SOURCE_CONTEXT_ROWS,
   MOCK_VULNERABILITIES,
 } from "./mock-data.ts";
 import {
@@ -40,6 +41,13 @@ import {
   utcHourBucketStart,
 } from "./dashboard-metrics.ts";
 import { matchStrengthRank, parseCveId } from "./format.ts";
+import {
+  buildSourceContext,
+  emptySourceContext,
+  type SourceContext,
+  type SourceContextWindowDays,
+  windowDaysForPeriod,
+} from "./source-context.ts";
 import {
   AttackCategorySchema,
   type EnrichedEventCveMatch,
@@ -286,24 +294,13 @@ async function fetchAllRows<T>(
   return collected;
 }
 
-function summarize24hRows(
-  rows: Array<{ protocol: Protocol; src_country: string | null }>,
-): {
-  uniqueCountries: number;
+function summarize24hRows(rows: Array<{ protocol: Protocol }>): {
   protocolBreakdown: Array<{ protocol: Protocol; count: number; sharePct: number }>;
-  regionTotals: Array<{ country: string; count: number }>;
 } {
   const protocolCounts = new Map<Protocol, number>();
-  const regionCounts = new Map<string, number>();
-  const countries = new Set<string>();
 
   for (const row of rows) {
     protocolCounts.set(row.protocol, (protocolCounts.get(row.protocol) ?? 0) + 1);
-    if (row.src_country) {
-      countries.add(row.src_country);
-    }
-    const region = row.src_country ?? "UNKNOWN";
-    regionCounts.set(region, (regionCounts.get(region) ?? 0) + 1);
   }
 
   const total = rows.length || 1;
@@ -315,15 +312,50 @@ function summarize24hRows(
     }))
     .toSorted((a, b) => b.count - a.count);
 
-  const regionTotals = Array.from(regionCounts.entries())
-    .map(([country, count]) => ({ country, count }))
-    .toSorted((a, b) => b.count - a.count);
+  return { protocolBreakdown };
+}
 
-  return {
-    uniqueCountries: countries.size,
-    protocolBreakdown,
-    regionTotals,
-  };
+const SOURCE_CONTEXT_COLUMNS =
+  "window_days, window_start, window_end, dimension, dimension_key, as_org, event_count, unique_source_count";
+/** Named ASNs fetched per window; the panel shows the top 10. */
+const SOURCE_CONTEXT_ASN_LIMIT = 100;
+
+/**
+ * Thresholded source country / ASN / network type for one complete-day window
+ * (public_source_context). Countries (at most ~250 keys) and network types
+ * (a fixed set) are read in full, so ASN rows can never push a country off the
+ * map; ASNs are read as a ranked top list plus their "other" / "unknown" /
+ * "total" rows. A failed read (for example before the view is deployed) is
+ * reported as "unavailable", not as an empty window, and never fails the page.
+ */
+async function fetchSourceContext(
+  client: SupabaseClient,
+  windowDays: SourceContextWindowDays,
+): Promise<SourceContext> {
+  const view = () =>
+    client.from("public_source_context").select(SOURCE_CONTEXT_COLUMNS).eq("window_days", windowDays);
+  try {
+    const [fixedRes, asnTopRes, asnBucketRes] = await Promise.all([
+      view().in("dimension", ["country", "network_type"]).limit(1000),
+      view()
+        .eq("dimension", "asn")
+        .not("dimension_key", "in", "(other,unknown,total)")
+        .order("unique_source_count", { ascending: false })
+        .order("event_count", { ascending: false })
+        .order("dimension_key", { ascending: true })
+        .limit(SOURCE_CONTEXT_ASN_LIMIT),
+      view().eq("dimension", "asn").in("dimension_key", ["other", "unknown", "total"]),
+    ]);
+    if (fixedRes.error || asnTopRes.error || asnBucketRes.error) {
+      return emptySourceContext(windowDays, "unavailable");
+    }
+    return buildSourceContext(
+      [...(fixedRes.data ?? []), ...(asnTopRes.data ?? []), ...(asnBucketRes.data ?? [])],
+      windowDays,
+    );
+  } catch {
+    return emptySourceContext(windowDays, "unavailable");
+  }
 }
 
 export async function getOverviewData(): Promise<OverviewData> {
@@ -399,12 +431,11 @@ export async function getOverviewData(): Promise<OverviewData> {
         comparisonReliable: true,
         hasPriorWindowBaseline: mockHasPriorBaseline,
       }),
-      uniqueCountries24h: summary.uniqueCountries,
       activeSensorCount: sensors.filter((s) => s.is_active).length,
       healthySensorCount: sensors.filter((s) => s.healthStatus === "healthy").length,
       sensors,
       protocolBreakdown: summary.protocolBreakdown,
-      regionTotals24h: summary.regionTotals,
+      sourceContext1d: buildSourceContext(MOCK_SOURCE_CONTEXT_ROWS, 1),
       patterns24h: topPatterns(MOCK_EVENTS).map((pattern) => ({
         ...pattern,
         eventsHref: eventsFilterHref(pattern.protocol, pattern.key.split(":")[1]),
@@ -439,6 +470,7 @@ export async function getOverviewData(): Promise<OverviewData> {
     cveMatchesRes,
     vulnsRes,
     earliestEventRes,
+    sourceContext1d,
   ] = await Promise.all([
     client.from("public_sensors").select("*").order("created_at", { ascending: true }),
     client
@@ -461,7 +493,7 @@ export async function getOverviewData(): Promise<OverviewData> {
     client
       .from("public_events")
       .select(
-        "protocol, src_country, http_method, http_path_redacted, received_at",
+        "protocol, http_method, http_path_redacted, received_at",
         { count: "exact" },
       )
       .gte("observed_at", since24h)
@@ -499,6 +531,7 @@ export async function getOverviewData(): Promise<OverviewData> {
       .select("observed_at")
       .order("observed_at", { ascending: true })
       .limit(1),
+    fetchSourceContext(client, 1),
   ]);
 
   if (sensorsRes.error) throw new Error(`public_sensors query failed: ${sensorsRes.error.message}`);
@@ -523,7 +556,6 @@ export async function getOverviewData(): Promise<OverviewData> {
     .array(
       z.object({
         protocol: ProtocolSchema,
-        src_country: z.string().nullable(),
         http_method: z.string().nullable(),
         http_path_redacted: z.string().nullable(),
         received_at: z.string(),
@@ -548,7 +580,6 @@ export async function getOverviewData(): Promise<OverviewData> {
     currentRows.map((row) => ({ bucketStart: row.bucket_start, eventCount: row.event_count })),
     nowMs,
   );
-  const summary = summarize24hRows(sampleRows);
   const sampleCount = sampleRes.count ?? sampleRows.length;
 
   const coverageGapIn24h =
@@ -610,14 +641,13 @@ export async function getOverviewData(): Promise<OverviewData> {
       comparisonReliable,
       hasPriorWindowBaseline,
     }),
-    uniqueCountries24h: summary.uniqueCountries,
     activeSensorCount: sensors.filter((s) => s.is_active).length,
     healthySensorCount: sensors.filter((s) => s.healthStatus === "healthy").length,
     sensors,
     protocolBreakdown: protocolShare(
       currentRows.map((row) => ({ protocol: row.protocol, eventCount: row.event_count })),
     ),
-    regionTotals24h: summary.regionTotals,
+    sourceContext1d,
     patterns24h: topPatternsFromCounts(patternRows).map((pattern) => ({
       ...pattern,
       eventsHref: eventsFilterHref(pattern.protocol, pattern.key.split(":")[1]),
@@ -861,8 +891,6 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
   // unique_source_count is not additive across daily_stats buckets, so the series
   // sums event_count only.
   const portMap = new Map<string, { dstPort: number; protocol: Protocol; count: number }>();
-  const regionMap = new Map<string, number>();
-  const asnMap = new Map<string, number>();
 
   for (const ev of windowEvents) {
     const portKey = `${ev.protocol}:${ev.dst_port}`;
@@ -873,12 +901,6 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     };
     portEntry.count += 1;
     portMap.set(portKey, portEntry);
-
-    const country = ev.src_country ?? "UNKNOWN";
-    regionMap.set(country, (regionMap.get(country) ?? 0) + 1);
-
-    const asn = ev.src_asn ?? "UNKNOWN";
-    asnMap.set(asn, (asnMap.get(asn) ?? 0) + 1);
   }
 
   const coverageGaps = filterCoverageGapsInWindow(statusEvents, seriesStartMs, nowMs, nowMs);
@@ -917,14 +939,9 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     portTotals: Array.from(portMap.values())
       .toSorted((a, b) => b.count - a.count)
       .slice(0, 10),
-    regionTotals: Array.from(regionMap.entries())
-      .map(([country, count]) => ({ country, count }))
-      .toSorted((a, b) => b.count - a.count)
-      .slice(0, 10),
-    asnTotals: Array.from(asnMap.entries())
-      .map(([asn, count]) => ({ asn, count }))
-      .toSorted((a, b) => b.count - a.count)
-      .slice(0, 10),
+    sourceContext: client
+      ? await fetchSourceContext(client, windowDaysForPeriod(period))
+      : buildSourceContext(MOCK_SOURCE_CONTEXT_ROWS, windowDaysForPeriod(period)),
     patterns:
       useAggregateSeries && period === "24h"
         ? topPatternsFromCounts(

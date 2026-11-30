@@ -6,11 +6,10 @@ import { PeriodNav } from "@/components/period-nav";
 import { PROTOCOL_COLORS, ProtocolBadge } from "@/components/protocol-badge";
 import { Callout, PageHeader, Panel, PanelHeader } from "@/components/ui";
 import { VolumeChart } from "@/components/volume-chart";
-import { WorldGeoMap } from "@/components/world-geo-map";
+import { SourceContextPanels } from "@/components/source-context-panels";
 import { seriesHasLeadingGap, parseTrendPeriod, trendPeriodLabel } from "@/lib/dashboard-metrics";
 import { formatCount, formatUtcDateTime } from "@/lib/format";
 import { getTrendsData } from "@/lib/observatory";
-import { buildWorldMapData } from "@/lib/world-map";
 
 export const dynamic = "force-dynamic";
 
@@ -22,17 +21,9 @@ export default async function TrendsPage({ searchParams }: TrendsPageProps) {
   const params = await searchParams;
   const period = parseTrendPeriod(params.period);
   const data = await getTrendsData(period);
-  const worldMapData = buildWorldMapData(data.regionTotals);
-
-  const knownRegions = data.regionTotals.filter((r) => r.country !== "UNKNOWN");
-  const knownAsns = data.asnTotals.filter((a) => a.asn !== "UNKNOWN");
-  const hasGeoData = worldMapData.totalMapped > 0;
-  const hasAsnData = knownAsns.length > 0;
 
   const maxProto = Math.max(...data.protocolTotals.map((p) => p.count), 1);
   const maxPort = Math.max(...data.portTotals.map((p) => p.count), 1);
-  const maxRegion = Math.max(...knownRegions.map((r) => r.count), 1);
-  const maxAsn = Math.max(...knownAsns.map((a) => a.count), 1);
 
   return (
     <div className="space-y-5">
@@ -189,91 +180,8 @@ export default async function TrendsPage({ searchParams }: TrendsPageProps) {
         }
       />
 
-      {/* GeoIP & ASN section — shown in full when enrichment data is present, compact note otherwise */}
-      {hasGeoData || hasAsnData ? (
-        <>
-          {hasGeoData ? (
-            <WorldGeoMap
-              data={worldMapData}
-              title="Geographic Distribution (GeoIP Estimate)"
-              subtitle="Country/region-level heatmap across sampled events (hover or focus to inspect)"
-            />
-          ) : null}
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {hasGeoData ? (
-              <Panel>
-                <PanelHeader
-                  title="Approx. Source Regions (GeoIP Estimate)"
-                  subtitle="IP geolocation is approximate (proxies, VPNs, or VPS hosts)"
-                />
-                <div className="space-y-1.5 p-4">
-                  {knownRegions.map((item) => {
-                    const widthPct = Math.max(Math.round((item.count / maxRegion) * 100), 3);
-                    return (
-                      <div
-                        key={item.country}
-                        className="relative overflow-hidden rounded-md border border-slate-200/70 bg-slate-50/70 px-3 py-2"
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="absolute inset-y-0 left-0 bg-blue-600/10"
-                          style={{ width: `${widthPct}%` }}
-                        />
-                        <div className="relative flex items-center justify-between text-xs">
-                          <span translate="no" className="font-mono font-medium text-slate-700">
-                            {item.country}
-                          </span>
-                          <span className="font-mono font-medium tabular-nums text-slate-900">
-                            {formatCount(item.count)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Panel>
-            ) : null}
-
-            {hasAsnData ? (
-              <Panel>
-                <PanelHeader title="Observed ASNs (Reference Only)" />
-                <div className="space-y-1.5 p-4">
-                  {knownAsns.map((item) => {
-                    const widthPct = Math.max(Math.round((item.count / maxAsn) * 100), 3);
-                    return (
-                      <div
-                        key={item.asn}
-                        className="relative overflow-hidden rounded-md border border-slate-200/70 bg-slate-50/70 px-3 py-2"
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="absolute inset-y-0 left-0 bg-teal-600/10"
-                          style={{ width: `${widthPct}%` }}
-                        />
-                        <div className="relative flex items-center justify-between text-xs">
-                          <span translate="no" className="font-mono font-medium text-slate-700">
-                            {item.asn}
-                          </span>
-                          <span className="font-mono font-medium tabular-nums text-slate-900">
-                            {formatCount(item.count)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Panel>
-            ) : null}
-          </div>
-        </>
-      ) : (
-        <p className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
-          <span className="font-medium text-slate-700">Region &amp; ASN breakdown:</span>{" "}
-          GeoIP and ASN enrichment is not enabled for this sensor in Phase 1; source IPs are hashed
-          and excluded from public views.
-        </p>
-      )}
+      {/* Source countries and networks: k-thresholded complete-day aggregates (#113 A5) */}
+      <SourceContextPanels context={data.sourceContext} />
     </div>
   );
 }
