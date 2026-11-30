@@ -13,7 +13,7 @@ const TOOL_CATALOG = [
   {
     name: "get_attack_trends",
     description:
-      "Time-series observation volume, protocol/port breakdowns, and coverage gaps for 24h, 7d, or 30d.",
+      "Time-series observation volume, protocol/port breakdowns, coverage gaps, and source country / ASN / network type context (values shared by at least 3 distinct sources) for 24h, 7d, or 30d.",
     parameters: "period?: '24h' | '7d' | '30d', protocol?: Protocol",
   },
   {
@@ -25,7 +25,7 @@ const TOOL_CATALOG = [
   {
     name: "get_observation_summary",
     description:
-      "24h/window KPIs, baseline-building status, noteworthy shifts, sensor health, and coverage caveats.",
+      "24h/window KPIs, baseline-building status, noteworthy shifts, sensor health, top source countries and networks, and coverage caveats.",
     parameters: "period?: '24h' | '7d' | '30d', protocol?: Protocol",
   },
 ] as const;

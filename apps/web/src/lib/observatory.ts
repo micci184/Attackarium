@@ -328,7 +328,7 @@ const SOURCE_CONTEXT_ASN_LIMIT = 100;
  * "total" rows. A failed read (for example before the view is deployed) is
  * reported as "unavailable", not as an empty window, and never fails the page.
  */
-async function fetchSourceContext(
+export async function fetchSourceContext(
   client: SupabaseClient,
   windowDays: SourceContextWindowDays,
 ): Promise<SourceContext> {
