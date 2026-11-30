@@ -87,7 +87,8 @@ change and no egress opening):
 1. Back up the deployed files on the host
    (`/opt/attackarium/http-collector/*.py`, `/opt/attackarium/shipper/*.py`).
 2. Copy `sensors/http-collector/collector.py`, `sensors/http-collector/signatures.py`,
-   and `sensors/shipper/shipper.py` over an EICE tunnel. `open-tunnel` targets
+   `sensors/shipper/shipper.py`, and `sensors/shipper/geoip.py` (imported by the
+   shipper since #113; both go in `/opt/attackarium/shipper/`) over an EICE tunnel. `open-tunnel` targets
    port 22 unless told otherwise, so pass the admin port:
 
    ```bash
@@ -636,6 +637,39 @@ schedule), deploy `ingest` and `observation-jobs`, then run
 exists before the shipper update. Rollout order: migration, `ingest`,
 `observation-jobs` (first release), then the shipper. An older ingest rejects
 the new event and status fields, so never update the shipper first.
+
+On the sensor (`SHIPPER_GEOIP_DIR`, default `/var/lib/attackarium/geoip`;
+empty disables enrichment) the shipper keeps `country-YYYY-MM.mmdb`,
+`asn-YYYY-MM.mmdb`, and `manifest.json` (about 18 MB). Each release has its
+own files, and the manifest, replaced
+atomically after both are written, selects the active pair. A failed install
+therefore leaves the previous release loadable. A damaged or mismatching pair
+loads nothing and reports no version, and ingest offers the release again.
+After a shipper update, check:
+
+- `shipper-metrics.json`: `geoip_version` is the newest release, and
+  `geoip_update_failures` / `geoip_offers_rejected` stay at 0. `events_enriched`
+  grows with traffic. `enrichment_stripped` > 0 means an ingest rejected the
+  labels, so check the ingest version.
+- `sensors.geoip_version` in Supabase matches the shipper's version.
+- New `attack_events` rows have `enrichment_source = 'dbip-lite'` when the
+  source is a global address (private and documentation ranges stay NULL).
+
+A failed download or check keeps the current database, logs only "geoip update
+failed" (never the signed URL), and backs off for an hour.
+
+Roll back: set `SHIPPER_GEOIP_DIR=` (empty) in `/etc/attackarium/shipper.env`
+and restart `attackarium-shipper`. That disables enrichment, the version report,
+and update offers, so new events are sent without labels. Deleting the
+directory alone is not a rollback, because the shipper would report no version
+and download the release again. Events already in the spool keep their labels
+and are still delivered (the observation is valid). If no further labels may be
+stored, clear them in Supabase after the spool drains, for example
+`update public.attack_events set src_country = null, src_asn = null,
+src_as_org = null, src_network_type = null, network_type_version = null,
+enrichment_source = null, enrichment_db_version = null where sensor_id =
+'<rolled-back sensor id>' and received_at >= '<rollback time>';`. Keep the
+sensor filter: other sensors may still be labeling correctly. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
 ### Conditions to check
 
