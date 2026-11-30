@@ -66,10 +66,10 @@ export default async function EventDetailPage({ params }: EventDetailPageProps) 
         <dl className="grid divide-y divide-slate-100 text-xs sm:grid-cols-2 sm:divide-y-0">
           <div className="border-b border-slate-100 px-4 py-3 sm:border-r">
             <dt className="font-medium text-slate-500">
-              Observed at (<TimezoneLabel />)
+              Observed hour (<TimezoneLabel />)
             </dt>
             <dd className="mt-1 font-mono tabular-nums text-slate-900">
-              <FormattedTime iso={event.observed_at} />
+              <FormattedTime iso={event.observed_at} precision="hour" />
             </dd>
           </div>
           <div className="border-b border-slate-100 px-4 py-3">
@@ -271,7 +271,7 @@ export default async function EventDetailPage({ params }: EventDetailPageProps) 
                     <div>
                       <dt className="text-slate-500">Evaluated at</dt>
                       <dd className="mt-0.5 font-mono tabular-nums text-slate-800">
-                        <FormattedTime iso={m.evaluated_at ?? m.created_at} />
+                        <FormattedTime iso={m.evaluated_at ?? m.created_at} precision="hour" />
                       </dd>
                     </div>
                     <div>

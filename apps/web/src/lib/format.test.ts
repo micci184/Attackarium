@@ -5,6 +5,7 @@ import {
   formatMatchStrength,
   formatUtcDateTime,
   formatUtcShort,
+  formatUtcHourRange,
   matchStrengthRank,
   normalizeTimestamp,
   parseCveId,
@@ -78,5 +79,22 @@ describe("displayEventHttpPath (#88)", () => {
     assert.equal(displayEventHttpPath(null), UNCOMMON_PATH_LABEL);
     assert.equal(displayEventHttpPath(""), UNCOMMON_PATH_LABEL);
     assert.equal(displayEventHttpPath("/wp-login.php"), "/wp-login.php");
+  });
+});
+
+describe("formatUtcHourRange", () => {
+  it("shows the hour an observation fell in as a range", () => {
+    assert.equal(formatUtcHourRange("2026-11-30T19:00:00Z"), "2026-11-30 19:00–20:00 UTC");
+    assert.equal(formatUtcHourRange("2026-11-30 19:00:00+00", "short"), "11-30 19:00–20:00 UTC");
+  });
+
+  it("floors unrounded input and crosses midnight", () => {
+    assert.equal(formatUtcHourRange("2026-11-30T19:42:13Z", "short"), "11-30 19:00–20:00 UTC");
+    assert.equal(formatUtcHourRange("2026-11-30T23:10:00Z"), "2026-11-30 23:00–00:00 UTC");
+  });
+
+  it("falls back for missing or invalid input", () => {
+    assert.equal(formatUtcHourRange(null), "—");
+    assert.equal(formatUtcHourRange("not a date"), "—");
   });
 });

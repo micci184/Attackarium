@@ -8,7 +8,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { formatUtcDateTime, formatUtcShort, parseTimestamp } from "@/lib/format";
+import {
+  formatUtcDateTime,
+  formatUtcHourRange,
+  formatUtcShort,
+  parseTimestamp,
+  utcHourStart,
+} from "@/lib/format";
 
 export type TimezoneMode = "utc" | "local";
 
@@ -105,6 +111,25 @@ function formatLocalDateTime(
   return `${year}-${month}-${day} ${hour}:${minute}:${second} ${tzLabel}`;
 }
 
+/**
+ * Local-time version of formatUtcHourRange. The hour is the UTC hour, so in a
+ * zone with a half-hour offset the range reads e.g. 00:30–01:30.
+ */
+function formatLocalHourRange(
+  isoString: string,
+  variant: "datetime" | "short",
+  tzLabel: string,
+): string {
+  const start = utcHourStart(isoString);
+  if (!start) return "—";
+  const end = new Date(start.getTime() + 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
+  const date = variant === "short" ? day : `${start.getFullYear()}-${day}`;
+  const time = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date} ${time(start)}–${time(end)} ${tzLabel}`;
+}
+
 export function TimezoneProvider({ children }: { children: ReactNode }) {
   const mode = useSyncExternalStore(
     subscribeTimezone,
@@ -192,10 +217,16 @@ export function TimezoneLabel() {
 export function FormattedTime({
   iso,
   variant = "datetime",
+  precision = "exact",
   fallback = "—",
 }: {
   iso: string | null | undefined;
   variant?: "datetime" | "short";
+  /**
+   * "hour" for public times truncated to the UTC hour (#88): shown as the
+   * hour range they fell in, so they are not read as exact times.
+   */
+  precision?: "exact" | "hour";
   fallback?: string;
 }) {
   const { mode, localTzLabel } = useTimezone();
@@ -205,18 +236,26 @@ export function FormattedTime({
   }
 
   const formatted =
-    mode === "local"
-      ? formatLocalDateTime(iso, variant, localTzLabel)
-      : variant === "short"
-        ? formatUtcShort(iso)
-        : formatUtcDateTime(iso);
+    precision === "hour"
+      ? mode === "local"
+        ? formatLocalHourRange(iso, variant, localTzLabel)
+        : formatUtcHourRange(iso, variant)
+      : mode === "local"
+        ? formatLocalDateTime(iso, variant, localTzLabel)
+        : variant === "short"
+          ? formatUtcShort(iso)
+          : formatUtcDateTime(iso);
 
   if (formatted === "—") {
     return <span>{fallback}</span>;
   }
 
   return (
-    <time dateTime={iso} suppressHydrationWarning>
+    <time
+      dateTime={iso}
+      title={precision === "hour" ? "Rounded to the hour; the exact time is not published" : undefined}
+      suppressHydrationWarning
+    >
       {formatted}
     </time>
   );
