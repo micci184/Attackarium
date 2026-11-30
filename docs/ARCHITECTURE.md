@@ -189,9 +189,9 @@ MCP, authentication, and sensor ingestion.
   entitlement revocation takes effect immediately on the next call even if a
   short-lived JWT has not yet expired.
 - **Initial Read-Only Tool Catalog (strictly 3 tools):**
-  - `get_attack_trends` — time-series volume and protocol/category shifts (with period/protocol filters)
+  - `get_attack_trends` — time-series volume and protocol/category shifts (with period/protocol filters), plus the k-thresholded source country / ASN / network type context from `public_source_context` (#113 A5)
   - `get_attack_patterns` — observed attack patterns and representative sanitized HTTP paths (with period/protocol filters)
-  - `get_observation_summary` — 24h/window KPIs, recent changes, sensor health, and coverage caveats (with period/protocol filters)
+  - `get_observation_summary` — 24h/window KPIs, recent changes, sensor health, top source countries / ASNs / network types (same k = 3 view), and coverage caveats (with period/protocol filters)
 - **Strict Boundaries:** Read-only only; no raw logs, no secrets, no DB writes,
   no admin tools; per-user rate limits; zero prompt/token logging; MCP Usage is
   exclusively visible in the operator-only Admin Console.

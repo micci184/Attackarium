@@ -454,8 +454,19 @@ describe("Remote MCP server security boundaries", () => {
       const rpc = await parseJsonRpcResponse(res);
       const content = (rpc.result as { content: Array<{ text: string }> }).content;
       const text = content[0]?.text ?? "";
-      const parsed = JSON.parse(text) as { caveats?: string[] };
+      const parsed = JSON.parse(text) as {
+        caveats?: string[];
+        sourceContext?: { status: string; minDistinctSources: number; attribution: { url: string } };
+      };
       assert.ok(Array.isArray(parsed.caveats) && parsed.caveats.length > 0);
+      if (call.name !== "get_attack_patterns") {
+        // Source context is k-thresholded and carries the DB-IP attribution.
+        assert.equal(parsed.sourceContext?.status, "ok");
+        assert.equal(parsed.sourceContext?.minDistinctSources, 3);
+        assert.equal(parsed.sourceContext?.attribution.url, "https://db-ip.com");
+      }
+      assert.ok(!text.includes("src_ip"));
+      assert.ok(!text.includes("src_country"));
       assert.ok(!text.includes("src_ip_hash"));
       assert.ok(!text.includes("raw_object_key"));
       assert.ok(!text.includes("last_error_summary"));
