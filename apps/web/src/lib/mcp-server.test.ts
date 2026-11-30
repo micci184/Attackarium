@@ -16,10 +16,12 @@ import {
 } from "./mcp-server.ts";
 import { MCP_TOOL_NAMES } from "./mcp-tools.ts";
 import {
+  fetchSourceContext,
   getOverviewData,
   getSensorsData,
   getTrendsData,
 } from "./observatory.ts";
+import type { SourceContext } from "./source-context.ts";
 
 const TEST_USER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TEST_ISSUER = "https://example.supabase.co/auth/v1";
@@ -489,6 +491,129 @@ describe("Remote MCP server security boundaries", () => {
     assert.ok(!serializedUsage.includes(token));
     assert.ok(!serializedUsage.includes(TEST_USER_ID));
     assert.ok(!serializedUsage.includes("cursor-test"));
+  });
+
+  it("reports source context from the Supabase read path: unavailable on errors, never a key below k", async () => {
+    // A minimal stand-in for the Supabase query builder: every chained filter
+    // returns the builder, and awaiting query N (fetchSourceContext runs 3:
+    // countries + network types, top ASNs, ASN buckets) yields result(N).
+    function fakeClient(result: (query: number) => Promise<{ data: unknown[] | null; error: unknown }>) {
+      let queries = 0;
+      return {
+        from: () => {
+          const query = queries++;
+          const builder: Record<string, unknown> = {};
+          for (const method of ["select", "eq", "in", "not", "order", "limit"]) {
+            builder[method] = () => builder;
+          }
+          builder.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+            result(query).then(resolve, reject);
+          return builder;
+        },
+      } as unknown as Parameters<typeof fetchSourceContext>[0];
+    }
+    const viewRow = (dimension: string, key: string, sources: number) => ({
+      window_days: 7,
+      window_start: "2026-11-23",
+      window_end: "2026-11-30",
+      dimension,
+      dimension_key: key,
+      as_org: null,
+      event_count: sources * 4,
+      unique_source_count: sources,
+    });
+
+    const failed = await fetchSourceContext(
+      fakeClient(async () => ({ data: null, error: { message: "permission denied" } })),
+      7,
+    );
+    const thrown = await fetchSourceContext(
+      fakeClient(async () => {
+        throw new Error("network down");
+      }),
+      7,
+    );
+    // Even if the view ever returned a named key below k (2 sources), it is dropped.
+    const subKRows = [
+      [viewRow("country", "US", 4), viewRow("country", "JP", 2), viewRow("country", "other", 2), viewRow("country", "total", 8)],
+      [viewRow("asn", "AS64511", 2)],
+      [viewRow("asn", "total", 8)],
+    ];
+    const subK = await fetchSourceContext(
+      fakeClient(async (query) => ({ data: subKRows[query] ?? [], error: null })),
+      7,
+    );
+    // One failing query out of three is enough to mark the whole read unavailable.
+    const partial = await fetchSourceContext(
+      fakeClient(async (query) =>
+        query === 2 ? { data: null, error: { message: "timeout" } } : { data: subKRows[query] ?? [], error: null },
+      ),
+      7,
+    );
+    assert.equal(partial.status, "unavailable");
+    assert.equal(failed.status, "unavailable");
+    assert.equal(thrown.status, "unavailable");
+    assert.equal(subK.status, "ok");
+
+    async function callWith(context: SourceContext) {
+      const { signToken, verifyToken } = await createTestCryptoVerifier();
+      const token = await signToken(validClaims());
+      const handler = createAttackariumMcpHandler({
+        verifyToken,
+        fetchEntitlement: async () => validEntitlement(),
+        consumeRateLimit: async () => ({ allowed: true, currentCount: 1, retryAfterSeconds: 60 }),
+        recordUsage: async () => {},
+        observatory: {
+          ...mockObservatory,
+          getTrendsData: async (period?: "24h" | "7d" | "30d") => ({
+            ...(await mockObservatory.getTrendsData(period)),
+            sourceContext: context,
+          }),
+        },
+      });
+      const texts: string[] = [];
+      for (const [idx, name] of ["get_attack_trends", "get_observation_summary"].entries()) {
+        const res = await handler(
+          mcpRequest(
+            {
+              jsonrpc: "2.0",
+              id: 30 + idx,
+              method: "tools/call",
+              params: { name, arguments: { period: "7d" } },
+            },
+            token,
+          ),
+        );
+        assert.equal(res.status, 200);
+        const rpc = await parseJsonRpcResponse(res);
+        texts.push((rpc.result as { content: Array<{ text: string }> }).content[0]?.text ?? "");
+      }
+      return texts;
+    }
+
+    for (const text of await callWith(failed)) {
+      const { sourceContext } = JSON.parse(text) as {
+        sourceContext: { status: string; countries: unknown; asns: unknown; networkTypes: unknown };
+      };
+      assert.equal(sourceContext.status, "unavailable");
+      assert.equal(sourceContext.countries, null);
+      assert.equal(sourceContext.asns, null);
+      assert.equal(sourceContext.networkTypes, null);
+    }
+
+    for (const text of await callWith(subK)) {
+      const { sourceContext } = JSON.parse(text) as {
+        sourceContext: {
+          status: string;
+          countries: { top: Array<{ code: string }>; other: { distinctSources: number } | null };
+        };
+      };
+      assert.equal(sourceContext.status, "ok");
+      assert.deepEqual(sourceContext.countries.top.map((entry) => entry.code), ["US"]);
+      assert.equal(sourceContext.countries.other?.distinctSources, 2);
+      assert.ok(!text.includes('"JP"'));
+      assert.ok(!text.includes("AS64511"));
+    }
   });
 
   it("rejects oversized POST payloads with 413", async () => {
