@@ -191,6 +191,8 @@ export function SourceContextPanels({
   }
 
   const mapData = buildWorldMapData(sourceContextMapTotals(context));
+  // Map-only use (Overview): nothing to draw means nothing to render.
+  if (!showLists && mapData.totalMapped === 0) return null;
 
   return (
     <section aria-label="Source countries and networks" className="space-y-4">

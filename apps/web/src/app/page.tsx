@@ -17,7 +17,8 @@ import {
   safeDisplayText,
 } from "@/lib/format";
 import { getOverviewData } from "@/lib/observatory";
-import { hasMappableCountries } from "@/lib/source-context";
+import { sourceContextMapTotals } from "@/lib/source-context";
+import { buildWorldMapData } from "@/lib/world-map";
 
 function formatPriorWindow(current: number, prior: number): string {
   const delta = current - prior;
@@ -33,6 +34,8 @@ export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
   const data = await getOverviewData();
+  // Countries the map can actually draw (a valid code may have no shape or marker).
+  const overviewMapCount = buildWorldMapData(sourceContextMapTotals(data.sourceContext1d)).totalMapped;
   const hasRegionOrAsn = data.recentEvents.some(
     (ev) => Boolean(ev.src_country) || Boolean(ev.src_asn),
   );
@@ -416,7 +419,7 @@ export default async function ActivityPage() {
       </Panel>
 
       {/* Source countries: last complete UTC day, k-thresholded (#113 A5) */}
-      {data.sourceContext1d.status === "unavailable" || hasMappableCountries(data.sourceContext1d) ? (
+      {data.sourceContext1d.status === "unavailable" || overviewMapCount > 0 ? (
         <SourceContextPanels context={data.sourceContext1d} showLists={false} />
       ) : null}
 
