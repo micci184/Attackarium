@@ -15,7 +15,7 @@ values ('sensor-srcctx-01', 'Source Context Sensor', 'combined', 'us-east-1', tr
 
 -- 2026-11-24: US from sources a, b, c (a twice; AS16509, cloud)
 --             JP from sources d, e (AS2516, unclassified)
---             one unlabeled event from source h
+--             unlabeled events from sources h and d (d is also a JP source)
 -- 2026-11-20: DE from source f (AS24940, hosting)      -> 7- and 30-day windows only
 -- 2026-11-25 00:30 UTC: US from source g               -> after the window end
 insert into public.attack_events (
@@ -31,6 +31,7 @@ values
   ('e5000000-0000-4000-8000-000000000005', 'sensor-srcctx-01', timestamptz '2026-11-24 07:00:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-d', 'JP', 'AS2516', 'KDDI CORPORATION', 'unclassified', 'asn-v1', 'dbip-lite', '2026-11'),
   ('e5000000-0000-4000-8000-000000000006', 'sensor-srcctx-01', timestamptz '2026-11-24 08:00:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-e', 'JP', 'AS2516', 'KDDI CORPORATION', 'unclassified', 'asn-v1', 'dbip-lite', '2026-11'),
   ('e5000000-0000-4000-8000-000000000007', 'sensor-srcctx-01', timestamptz '2026-11-24 09:00:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-h', null, null, null, null, null, null, null),
+  ('e5000000-0000-4000-8000-000000000010', 'sensor-srcctx-01', timestamptz '2026-11-24 10:00:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-d', null, null, null, null, null, null, null),
   ('e5000000-0000-4000-8000-000000000008', 'sensor-srcctx-01', timestamptz '2026-11-20 12:00:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-f', 'DE', 'AS24940', 'Hetzner Online GmbH', 'hosting', 'asn-v1', 'dbip-lite', '2026-11'),
   ('e5000000-0000-4000-8000-000000000009', 'sensor-srcctx-01', timestamptz '2026-11-25 00:30:00+00', 'ssh', 22, 'ssh_login_attempt', 'hash-g', 'US', 'AS16509', 'Amazon.com, Inc.', 'cloud', 'asn-v1', 'dbip-lite', '2026-11');
 
@@ -55,7 +56,7 @@ begin
 
   select * into strict r from public.source_context_daily_counts
   where date_utc = date '2026-11-24' and dimension = 'network_type' and dimension_key = 'unknown';
-  if r.event_count <> 1 or r.unique_source_count <> 1 then
+  if r.event_count <> 2 or r.unique_source_count <> 2 then
     raise exception 'daily unknown network_type row wrong: %', row_to_json(r);
   end if;
 
@@ -169,15 +170,22 @@ begin
   select array_agg(dimension_key order by dimension_key) into v_keys
   from public.public_source_context
   where window_days = 1 and dimension = 'country';
-  if v_keys is distinct from array['US', 'other'] then
-    raise exception 'anon 1-day country keys %, expected {US,other}', v_keys;
+  if v_keys is distinct from array['US', 'other', 'total'] then
+    raise exception 'anon 1-day country keys %, expected {US,other,total}', v_keys;
   end if;
 
-  -- other = JP (2 sources) + unknown (1 source).
+  -- other = JP {d, e} and unknown {h, d}, counted as one set: 3 sources, 4 events.
   select * into strict r from public.public_source_context
   where window_days = 1 and dimension = 'country' and dimension_key = 'other';
-  if r.unique_source_count <> 3 or r.event_count <> 3 or r.as_org is not null then
-    raise exception 'anon 1-day other row wrong: %', row_to_json(r);
+  if r.unique_source_count <> 3 or r.event_count <> 4 or r.as_org is not null then
+    raise exception 'anon 1-day other row wrong (overlapping source counted twice?): %', row_to_json(r);
+  end if;
+
+  -- total = {a, b, c, d, e, h}: d is counted once although it has two labels.
+  select * into strict r from public.public_source_context
+  where window_days = 1 and dimension = 'country' and dimension_key = 'total';
+  if r.unique_source_count <> 6 or r.event_count <> 8 then
+    raise exception 'anon 1-day total row wrong: %', row_to_json(r);
   end if;
 
   select * into strict r from public.public_source_context
@@ -194,7 +202,7 @@ begin
     raise exception 'SECURITY FAILURE: a key below k is public';
   end if;
 
-  -- 7-day other = JP 2 + DE 1 + unknown 1.
+  -- 7-day other = {d, e} JP + {f} DE + {h, d} unknown = {d, e, f, h}.
   select * into strict r from public.public_source_context
   where window_days = 7 and dimension = 'country' and dimension_key = 'other';
   if r.unique_source_count <> 4 then
@@ -260,6 +268,33 @@ begin
   end;
 end $$;
 reset role;
+
+-- 6b. EXECUTE is not granted to public roles (checked directly, not only by
+--     a runtime failure that a table-privilege error could also cause).
+do $$
+declare
+  v_role text;
+  v_fn text;
+begin
+  foreach v_role in array array['anon', 'authenticated'] loop
+    foreach v_fn in array array[
+      'public.rollup_source_context(timestamptz, integer)',
+      'public.rebuild_source_context_daily_counts(date, timestamptz)',
+      'public.rebuild_source_context_windows(timestamptz)'
+    ] loop
+      if has_function_privilege(v_role, v_fn, 'EXECUTE') then
+        raise exception 'SECURITY FAILURE: % can execute %', v_role, v_fn;
+      end if;
+    end loop;
+    if has_table_privilege(v_role, 'public.source_context_daily_counts', 'SELECT')
+       or has_table_privilege(v_role, 'public.source_context_window_counts', 'SELECT') then
+      raise exception 'SECURITY FAILURE: % can select a private source-context table', v_role;
+    end if;
+    if not has_table_privilege(v_role, 'public.public_source_context', 'SELECT') then
+      raise exception '% cannot select public_source_context', v_role;
+    end if;
+  end loop;
+end $$;
 
 -- 7. The view has no hash, address, or intra-day column and is a barrier view.
 do $$

@@ -684,11 +684,15 @@ web deploy (an older view-less database shows the empty state instead of an
 error). Check after the migration (operator, read-only):
 `select window_days, dimension, count(*), sum(unique_source_count) from
 public.source_context_window_counts group by 1, 2 order by 1, 2;` and, as
-`anon`, that `public_source_context` returns no key below 3 sources. A labeled
-event appears in the windows only after its UTC day is complete and past
-01:00 UTC. Labels removed by the rollback above drop out of the daily rows and
-windows on the next maintenance run for days still inside the rollup window;
-older daily rows are frozen history and need an explicit delete.
+`anon`, that `select * from public.public_source_context where dimension_key
+not in ('other', 'total') and unique_source_count < 3;` returns no rows
+(`other` may validly be below 3; `total` counts every source). A labeled event
+appears in the windows only after its UTC day is complete and past 01:00 UTC.
+After the label rollback above, the 1-, 7-, and 30-day windows drop the
+cleared labels on the next maintenance run for every day they cover (they are
+rebuilt from events). The daily history is rebuilt only for the trailing
+rollup window (8 days by default): older `source_context_daily_counts` rows
+are frozen and need an explicit delete for the affected days.
 
 ### Conditions to check
 

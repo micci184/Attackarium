@@ -3,10 +3,13 @@ import { describe, it } from "node:test";
 import {
   buildSourceContext,
   countryName,
+  emptySourceContext,
+  hasMappableCountries,
   hasSourceContext,
   networkTypeLabel,
   sourceContextMapTotals,
   sourceContextWindowLabel,
+  topEntries,
   windowDaysForPeriod,
 } from "./source-context.ts";
 
@@ -37,6 +40,7 @@ describe("buildSourceContext", () => {
         row("country", "CN", 9),
         row("country", "other", 2),
         row("country", "unknown", 4),
+        row("country", "total", 18),
         row("asn", "AS16509", 3, { as_org: "Amazon.com, Inc." }),
         row("network_type", "cloud", 3),
       ],
@@ -48,7 +52,10 @@ describe("buildSourceContext", () => {
     );
     assert.equal(ctx.countries.other?.uniqueSourceCount, 2);
     assert.equal(ctx.countries.unknown?.uniqueSourceCount, 4);
-    assert.equal(ctx.countries.totalSources, 20);
+    // The distinct total comes from the "total" row, not the sum of rows (20):
+    // a source with two labels counts once.
+    assert.equal(ctx.countries.totalSources, 18);
+    assert.equal(ctx.status, "ok");
     assert.equal(ctx.asns.entries[0]?.asOrg, "Amazon.com, Inc.");
     assert.equal(ctx.windowStart, "2026-11-22");
     assert.equal(ctx.windowEnd, "2026-11-29");
@@ -95,13 +102,30 @@ describe("buildSourceContext", () => {
     assert.equal(ctx.countries.entries[0]?.asOrg, null);
   });
 
-  it("caps each list at 10 entries", () => {
-    const rows = Array.from({ length: 15 }, (_, i) => row("asn", `AS${i + 1}`, 3 + i));
+  it("caps lists at 10 entries but keeps every country for the map", () => {
+    const rows = Array.from({ length: 15 }, (_, i) => row("country", `A${String.fromCharCode(65 + i)}`, 3 + i));
     const ctx = buildSourceContext(rows, 7);
-    assert.equal(ctx.asns.entries.length, 10);
-    assert.equal(ctx.asns.entries[0]?.key, "AS15");
-    // The total still counts every row.
-    assert.equal(ctx.asns.totalSources, rows.reduce((n, r) => n + Number(r.unique_source_count), 0));
+    assert.equal(ctx.countries.entries.length, 15);
+    assert.equal(topEntries(ctx.countries).length, 10);
+    assert.equal(topEntries(ctx.countries)[0]?.uniqueSourceCount, 17);
+    assert.equal(sourceContextMapTotals(ctx).length, 15);
+  });
+
+  it("never reports shares above 100% without a total row", () => {
+    const ctx = buildSourceContext([row("asn", "AS1", 5)], 7);
+    assert.equal(ctx.asns.totalSources, 5);
+  });
+
+  it("treats bucket-only windows as data, but not as a map", () => {
+    const ctx = buildSourceContext([row("country", "other", 2), row("country", "total", 2)], 7);
+    assert.equal(hasSourceContext(ctx), true);
+    assert.equal(hasMappableCountries(ctx), false);
+    assert.equal(ctx.countries.other?.uniqueSourceCount, 2);
+  });
+
+  it("keeps a failed read distinct from an empty window", () => {
+    assert.equal(emptySourceContext(7, "unavailable").status, "unavailable");
+    assert.equal(buildSourceContext([], 7).status, "ok");
   });
 });
 

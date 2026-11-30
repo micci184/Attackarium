@@ -9,6 +9,7 @@ import {
   SOURCE_CONTEXT_MIN_SOURCES,
   sourceContextMapTotals,
   sourceContextWindowLabel,
+  topEntries,
   type SourceContext,
   type SourceContextDimension,
   type SourceContextEntry,
@@ -91,7 +92,7 @@ function DimensionList({
   renderLabel: (entry: SourceContextEntry) => { label: string; detail?: string | null; mono?: boolean };
 }) {
   const maxSources = Math.max(
-    ...dimension.entries.map((entry) => entry.uniqueSourceCount),
+    ...topEntries(dimension).map((entry) => entry.uniqueSourceCount),
     dimension.other?.uniqueSourceCount ?? 0,
     dimension.unknown?.uniqueSourceCount ?? 0,
     1,
@@ -106,7 +107,7 @@ function DimensionList({
           </p>
         ) : (
           <ol className="space-y-1.5">
-            {dimension.entries.map((entry) => {
+            {topEntries(dimension).map((entry) => {
               const { label, detail, mono } = renderLabel(entry);
               return (
                 <EntryBar
@@ -166,6 +167,18 @@ export function SourceContextPanels({
 }) {
   const windowLabel = sourceContextWindowLabel(context);
 
+  if (context.status === "unavailable") {
+    return (
+      <p
+        role="status"
+        className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+      >
+        <span className="font-medium">Source countries &amp; networks:</span> temporarily
+        unavailable (the aggregate could not be read). This is not a report of zero sources.
+      </p>
+    );
+  }
+
   if (!hasSourceContext(context)) {
     return (
       <p className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
@@ -200,7 +213,7 @@ export function SourceContextPanels({
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <DimensionList
             title="Source Countries"
-            subtitle="Distinct sources (share of all sources)"
+            subtitle="Distinct sources (share of all distinct sources)"
             dimension={context.countries}
             tone="bg-blue-600/10"
             renderLabel={(entry) => ({ label: countryName(entry.key), detail: entry.key, mono: false })}
@@ -225,7 +238,8 @@ export function SourceContextPanels({
       {showLists ? (
         <p className="text-[11px] leading-relaxed text-slate-500">
           {windowLabel}. Counts are distinct sources (keyed hashes, never addresses), so one busy
-          source counts once. Values shared by fewer than {SOURCE_CONTEXT_MIN_SOURCES} distinct
+          source counts once; shares are of all distinct sources in the window, and a source whose
+          label changed can appear under two values. Values shared by fewer than {SOURCE_CONTEXT_MIN_SOURCES} distinct
           sources are grouped as Other. &ldquo;Other networks&rdquo; is not a claim that a network
           is residential or benign. Single-sensor observations, not global Internet trends.{" "}
           <DbIpAttribution />.

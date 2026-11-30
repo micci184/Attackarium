@@ -15,13 +15,17 @@
 --                                 so trends outlive the 30-day event window.
 --   source_context_window_counts  PRIVATE. Distinct sources over the last 1, 7,
 --                                 and 30 COMPLETE UTC days. Distinct counts
---                                 cannot be summed across days, so windows are
---                                 counted from events directly.
---   public_source_context         PUBLIC. Window rows with at least k = 3
---                                 distinct sources (same k as #88). Smaller
---                                 rows are merged into one 'other' row per
---                                 window and dimension, so shares still add up
---                                 without naming a rare country or network.
+--                                 cannot be summed across days or keys, so
+--                                 windows are counted from events directly,
+--                                 including two derived keys per dimension:
+--                                 'other' (every key with fewer than k = 3
+--                                 sources, counted as one set) and 'total'
+--                                 (every source in the window).
+--   public_source_context         PUBLIC. Keys with at least k = 3 distinct
+--                                 sources (same k as #88), plus 'other' and
+--                                 'total', so a rare country or network is
+--                                 never named and shares have a true
+--                                 distinct-source denominator.
 --
 -- Oracle controls (#88):
 -- - Only complete UTC days are counted, and a day is counted only once its
@@ -90,7 +94,7 @@ create table if not exists public.source_context_window_counts (
   primary key (window_days, dimension, dimension_key),
   check (window_end = window_start + window_days),
   check (
-    dimension_key = 'unknown'
+    dimension_key in ('unknown', 'other', 'total')
     or (dimension = 'country' and dimension_key ~ '^[A-Z]{2}$')
     or (dimension = 'asn' and dimension_key ~ '^AS[0-9]{1,10}$')
     or (dimension = 'network_type' and dimension_key in ('cloud', 'hosting', 'unclassified'))
@@ -211,6 +215,39 @@ begin
 
   delete from public.source_context_window_counts;
 
+  with ev as (
+    select
+      w.days,
+      d.dimension,
+      d.dimension_key,
+      d.as_org,
+      e.src_ip_hash
+    from (values (1::smallint), (7::smallint), (30::smallint)) as w (days)
+    inner join public.attack_events e
+      on e.observed_at >= ((v_end - w.days)::timestamp at time zone 'UTC')
+      and e.observed_at < (v_end::timestamp at time zone 'UTC')
+    cross join lateral (
+      values
+        ('country'::text, coalesce(e.src_country, 'unknown'), null::text),
+        ('asn'::text, coalesce(e.src_asn, 'unknown'), e.src_as_org),
+        ('network_type'::text, coalesce(e.src_network_type, 'unknown'), null::text)
+    ) as d (dimension, dimension_key, as_org)
+  ),
+  per_key as (
+    select
+      ev.days,
+      ev.dimension,
+      ev.dimension_key,
+      case
+        when ev.dimension = 'asn' and ev.dimension_key <> 'unknown'
+          then pg_catalog.mode() within group (order by ev.as_org)
+        else null
+      end as as_org,
+      pg_catalog.count(*)::bigint as events,
+      pg_catalog.count(distinct ev.src_ip_hash)::bigint as sources
+    from ev
+    group by ev.days, ev.dimension, ev.dimension_key
+  )
   insert into public.source_context_window_counts (
     window_days,
     window_start,
@@ -222,31 +259,24 @@ begin
     unique_source_count,
     updated_at
   )
-  select
-    w.days,
-    v_end - w.days,
-    v_end,
-    d.dimension,
-    d.dimension_key,
-    case
-      when d.dimension = 'asn' and d.dimension_key <> 'unknown'
-        then pg_catalog.mode() within group (order by d.as_org)
-      else null
-    end,
-    pg_catalog.count(*)::bigint,
-    pg_catalog.count(distinct e.src_ip_hash)::bigint,
-    p_now
-  from (values (1::smallint), (7::smallint), (30::smallint)) as w (days)
-  inner join public.attack_events e
-    on e.observed_at >= ((v_end - w.days)::timestamp at time zone 'UTC')
-    and e.observed_at < (v_end::timestamp at time zone 'UTC')
-  cross join lateral (
-    values
-      ('country'::text, coalesce(e.src_country, 'unknown'), null::text),
-      ('asn'::text, coalesce(e.src_asn, 'unknown'), e.src_as_org),
-      ('network_type'::text, coalesce(e.src_network_type, 'unknown'), null::text)
-  ) as d (dimension, dimension_key, as_org)
-  group by w.days, d.dimension, d.dimension_key;
+  select k.days, v_end - k.days, v_end, k.dimension, k.dimension_key, k.as_org, k.events, k.sources, p_now
+  from per_key k
+  union all
+  -- 'other': keys below k = 3 (the same k as public_source_context), counted
+  -- as ONE set, so a source seen under two small keys counts once.
+  select ev.days, v_end - ev.days, v_end, ev.dimension, 'other', null,
+    pg_catalog.count(*)::bigint, pg_catalog.count(distinct ev.src_ip_hash)::bigint, p_now
+  from ev
+  inner join per_key k
+    on k.days = ev.days and k.dimension = ev.dimension and k.dimension_key = ev.dimension_key
+  where k.sources < 3
+  group by ev.days, ev.dimension
+  union all
+  -- 'total': every source in the window (the share denominator).
+  select ev.days, v_end - ev.days, v_end, ev.dimension, 'total', null,
+    pg_catalog.count(*)::bigint, pg_catalog.count(distinct ev.src_ip_hash)::bigint, p_now
+  from ev
+  group by ev.days, ev.dimension;
 end;
 $$;
 
@@ -312,7 +342,8 @@ $$;
 -- -----------------------------------------------------------------------------
 -- Public view
 -- -----------------------------------------------------------------------------
--- k = 3 is inlined (as in #88) so anon needs no function privilege.
+-- k = 3 is inlined (as in #88) so anon needs no function privilege. 'other'
+-- and 'total' are computed by the rollup over source identities.
 create or replace view public.public_source_context
 with (security_barrier = true) as
 select
@@ -325,23 +356,11 @@ select
   w.event_count,
   w.unique_source_count
 from public.source_context_window_counts w
-where w.unique_source_count >= 3
-union all
-select
-  w.window_days,
-  pg_catalog.min(w.window_start),
-  pg_catalog.min(w.window_end),
-  w.dimension,
-  'other'::text,
-  null::text,
-  pg_catalog.sum(w.event_count)::bigint,
-  pg_catalog.sum(w.unique_source_count)::bigint
-from public.source_context_window_counts w
-where w.unique_source_count < 3
-group by w.window_days, w.dimension;
+where w.dimension_key in ('other', 'total')
+  or w.unique_source_count >= 3;
 
 comment on view public.public_source_context is
-  'PUBLIC. Source country / ASN / network type over the last 1, 7, and 30 complete UTC days. Keys with fewer than 3 distinct sources are merged into ''other''. Estimates from DB-IP Lite (CC BY 4.0); not attribution of any actor.';
+  'PUBLIC. Source country / ASN / network type over the last 1, 7, and 30 complete UTC days. Keys with fewer than 3 distinct sources are merged into ''other''; ''total'' counts every source once. Estimates from DB-IP Lite (CC BY 4.0); not attribution of any actor.';
 
 alter view public.public_source_context set (security_barrier = true);
 revoke all on public.public_source_context from public;

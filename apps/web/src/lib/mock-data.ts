@@ -338,6 +338,9 @@ function mockSourceContextRows(
     row("network_type", "cloud", 13),
     row("network_type", "hosting", 9),
     row("network_type", "unclassified", 16),
+    row("country", "total", 38),
+    row("asn", "total", 38),
+    row("network_type", "total", 38),
   ];
 }
 

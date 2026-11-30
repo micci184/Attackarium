@@ -2,7 +2,9 @@
 //
 // Rows come from public_source_context: distinct sources by country, ASN, and
 // network type over the last 1, 7, or 30 complete UTC days. Keys shared by
-// fewer than 3 distinct sources are already merged into "other" by the view.
+// fewer than 3 distinct sources are already merged into "other" by the view,
+// and "total" counts every source in the window once (both are computed over
+// source identities in the rollup, so a source with two labels counts once).
 // Every row is re-validated here, so a malformed row is dropped instead of
 // being rendered.
 
@@ -26,17 +28,23 @@ export interface SourceContextEntry {
 }
 
 export interface SourceContextDimension {
-  /** Named keys with at least SOURCE_CONTEXT_MIN_SOURCES sources, most sources first. */
+  /** Every named key with at least SOURCE_CONTEXT_MIN_SOURCES sources, most sources first (not truncated). */
   entries: SourceContextEntry[];
-  /** Keys below the threshold, merged by the view. */
+  /** Keys below the threshold, counted as one set of sources. */
   other: SourceContextEntry | null;
   /** Events without a label (no database on the sensor, or no match). */
   unknown: SourceContextEntry | null;
-  /** Sum of distinct sources across every row (labels are per source, so this is the total). */
+  /**
+   * Distinct sources in the window (the view's "total" row). Share
+   * denominator; a source with two labels counts once, so shares need not add
+   * up to exactly 100%.
+   */
   totalSources: number;
 }
 
 export interface SourceContext {
+  /** "unavailable" when the read failed: not the same as "nothing reached k". */
+  status: "ok" | "unavailable";
   windowDays: SourceContextWindowDays;
   /** Inclusive first UTC day (YYYY-MM-DD), or null when there are no rows. */
   windowStart: string | null;
@@ -74,14 +82,16 @@ export function windowDaysForPeriod(period: TrendPeriod): SourceContextWindowDay
 }
 
 function isValidKey(dimension: SourceDimension, key: string): boolean {
-  if (key === "other" || key === "unknown") return true;
+  if (key === "other" || key === "unknown" || key === "total") return true;
   if (dimension === "country") return COUNTRY_RE.test(key);
   if (dimension === "asn") return ASN_RE.test(key);
   return NETWORK_TYPES.has(key);
 }
 
 function safeAsOrg(dimension: SourceDimension, key: string, value: string | null): string | null {
-  if (dimension !== "asn" || key === "other" || key === "unknown" || value === null) return null;
+  if (dimension !== "asn" || key === "other" || key === "unknown" || key === "total" || value === null) {
+    return null;
+  }
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 128 || CONTROL_RE.test(trimmed)) return null;
   return trimmed;
@@ -91,8 +101,12 @@ function emptyDimension(): SourceContextDimension {
   return { entries: [], other: null, unknown: null, totalSources: 0 };
 }
 
-export function emptySourceContext(windowDays: SourceContextWindowDays): SourceContext {
+export function emptySourceContext(
+  windowDays: SourceContextWindowDays,
+  status: SourceContext["status"] = "ok",
+): SourceContext {
   return {
+    status,
     windowDays,
     windowStart: null,
     windowEnd: null,
@@ -133,7 +147,9 @@ export function buildSourceContext(
     };
     const target = byDimension[row.dimension];
 
-    if (row.dimension_key === "other") {
+    if (row.dimension_key === "total") {
+      target.totalSources = entry.uniqueSourceCount;
+    } else if (row.dimension_key === "other") {
       target.other = entry;
     } else {
       if (entry.uniqueSourceCount < SOURCE_CONTEXT_MIN_SOURCES) continue;
@@ -143,26 +159,34 @@ export function buildSourceContext(
         target.entries.push(entry);
       }
     }
-    target.totalSources += entry.uniqueSourceCount;
     result.windowStart ??= row.window_start;
     result.windowEnd ??= row.window_end;
   }
 
   for (const dimension of Object.values(byDimension)) {
-    dimension.entries = dimension.entries
-      .toSorted(
-        (a, b) =>
-          b.uniqueSourceCount - a.uniqueSourceCount ||
-          b.eventCount - a.eventCount ||
-          a.key.localeCompare(b.key),
-      )
-      .slice(0, SOURCE_CONTEXT_LIST_LIMIT);
+    dimension.entries = dimension.entries.toSorted(
+      (a, b) =>
+        b.uniqueSourceCount - a.uniqueSourceCount ||
+        b.eventCount - a.eventCount ||
+        a.key.localeCompare(b.key),
+    );
+    // Older data without a "total" row: never show shares above 100%.
+    const shown = [...dimension.entries, dimension.other, dimension.unknown].reduce(
+      (max, entry) => Math.max(max, entry?.uniqueSourceCount ?? 0),
+      0,
+    );
+    dimension.totalSources = Math.max(dimension.totalSources, shown);
   }
 
   return result;
 }
 
-/** Country rows for the world map (named countries only). */
+/** The ranked list shown in a panel (the map uses every entry). */
+export function topEntries(dimension: SourceContextDimension): SourceContextEntry[] {
+  return dimension.entries.slice(0, SOURCE_CONTEXT_LIST_LIMIT);
+}
+
+/** Country rows for the world map (every named country). */
 export function sourceContextMapTotals(
   context: SourceContext,
 ): Array<{ country: string; count: number }> {
@@ -172,12 +196,16 @@ export function sourceContextMapTotals(
   }));
 }
 
+/** Anything to list: a named key, or an "other" / "No label" bucket. */
 export function hasSourceContext(context: SourceContext): boolean {
-  return (
-    context.countries.entries.length > 0 ||
-    context.asns.entries.length > 0 ||
-    context.networkTypes.entries.length > 0
+  return [context.countries, context.asns, context.networkTypes].some(
+    (dimension) => dimension.entries.length > 0 || dimension.other !== null || dimension.unknown !== null,
   );
+}
+
+/** At least one named country, so the map has something to draw. */
+export function hasMappableCountries(context: SourceContext): boolean {
+  return context.countries.entries.length > 0;
 }
 
 let regionNames: Intl.DisplayNames | null | undefined;

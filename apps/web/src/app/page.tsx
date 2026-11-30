@@ -17,7 +17,7 @@ import {
   safeDisplayText,
 } from "@/lib/format";
 import { getOverviewData } from "@/lib/observatory";
-import { hasSourceContext } from "@/lib/source-context";
+import { hasMappableCountries } from "@/lib/source-context";
 
 function formatPriorWindow(current: number, prior: number): string {
   const delta = current - prior;
@@ -416,7 +416,7 @@ export default async function ActivityPage() {
       </Panel>
 
       {/* Source countries: last complete UTC day, k-thresholded (#113 A5) */}
-      {hasSourceContext(data.sourceContext1d) ? (
+      {hasMappableCountries(data.sourceContext1d) ? (
         <SourceContextPanels context={data.sourceContext1d} showLists={false} />
       ) : null}
 

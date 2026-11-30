@@ -315,25 +315,46 @@ function summarize24hRows(rows: Array<{ protocol: Protocol }>): {
   return { protocolBreakdown };
 }
 
+const SOURCE_CONTEXT_COLUMNS =
+  "window_days, window_start, window_end, dimension, dimension_key, as_org, event_count, unique_source_count";
+/** Named ASNs fetched per window; the panel shows the top 10. */
+const SOURCE_CONTEXT_ASN_LIMIT = 100;
+
 /**
  * Thresholded source country / ASN / network type for one complete-day window
- * (public_source_context). Secondary panel: a failed read (for example before
- * the view is deployed) shows the empty state instead of failing the page.
+ * (public_source_context). Countries (at most ~250 keys) and network types
+ * (a fixed set) are read in full, so ASN rows can never push a country off the
+ * map; ASNs are read as a ranked top list plus their "other" / "unknown" /
+ * "total" rows. A failed read (for example before the view is deployed) is
+ * reported as "unavailable", not as an empty window, and never fails the page.
  */
 async function fetchSourceContext(
   client: SupabaseClient,
   windowDays: SourceContextWindowDays,
 ): Promise<SourceContext> {
-  const { data, error } = await client
-    .from("public_source_context")
-    .select(
-      "window_days, window_start, window_end, dimension, dimension_key, as_org, event_count, unique_source_count",
-    )
-    .eq("window_days", windowDays)
-    .order("unique_source_count", { ascending: false })
-    .limit(500);
-  if (error || !data) return emptySourceContext(windowDays);
-  return buildSourceContext(data, windowDays);
+  const view = () =>
+    client.from("public_source_context").select(SOURCE_CONTEXT_COLUMNS).eq("window_days", windowDays);
+  try {
+    const [fixedRes, asnTopRes, asnBucketRes] = await Promise.all([
+      view().in("dimension", ["country", "network_type"]).limit(1000),
+      view()
+        .eq("dimension", "asn")
+        .not("dimension_key", "in", "(other,unknown,total)")
+        .order("unique_source_count", { ascending: false })
+        .order("dimension_key", { ascending: true })
+        .limit(SOURCE_CONTEXT_ASN_LIMIT),
+      view().eq("dimension", "asn").in("dimension_key", ["other", "unknown", "total"]),
+    ]);
+    if (fixedRes.error || asnTopRes.error || asnBucketRes.error) {
+      return emptySourceContext(windowDays, "unavailable");
+    }
+    return buildSourceContext(
+      [...(fixedRes.data ?? []), ...(asnTopRes.data ?? []), ...(asnBucketRes.data ?? [])],
+      windowDays,
+    );
+  } catch {
+    return emptySourceContext(windowDays, "unavailable");
+  }
 }
 
 export async function getOverviewData(): Promise<OverviewData> {
