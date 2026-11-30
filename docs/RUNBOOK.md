@@ -639,9 +639,9 @@ exists before the shipper update. Rollout order: migration, `ingest`,
 the new event and status fields, so never update the shipper first.
 
 On the sensor (`SHIPPER_GEOIP_DIR`, default `/var/lib/attackarium/geoip`;
-empty disables enrichment) the shipper keeps `country.mmdb`, `asn.mmdb`, and
-`manifest.json` (about 18 MB). Each release has its own files
-(`country-YYYY-MM.mmdb`, `asn-YYYY-MM.mmdb`), and the manifest, replaced
+empty disables enrichment) the shipper keeps `country-YYYY-MM.mmdb`,
+`asn-YYYY-MM.mmdb`, and `manifest.json` (about 18 MB). Each release has its
+own files, and the manifest, replaced
 atomically after both are written, selects the active pair. A failed install
 therefore leaves the previous release loadable. A damaged or mismatching pair
 loads nothing and reports no version, and ingest offers the release again.
@@ -667,8 +667,9 @@ and are still delivered (the observation is valid). If no further labels may be
 stored, clear them in Supabase after the spool drains, for example
 `update public.attack_events set src_country = null, src_asn = null,
 src_as_org = null, src_network_type = null, network_type_version = null,
-enrichment_source = null, enrichment_db_version = null where received_at >=
-'<rollback time>';`. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
+enrichment_source = null, enrichment_db_version = null where sensor_id =
+'<rolled-back sensor id>' and received_at >= '<rollback time>';`. Keep the
+sensor filter: other sensors may still be labeling correctly. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
 ### Conditions to check
 

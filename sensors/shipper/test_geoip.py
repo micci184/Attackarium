@@ -278,10 +278,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(store.status(), {"version": None})
         (self.dir / "manifest.json").unlink()
         self.assertIsNone(GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest").version)
-        for bad in ("null", "[]", '"2026-11"', "{", "1"):
+        for bad in ("null", "[]", '"2026-11"', "{", "1", "[" * 100_000, "[" * 3000,'{"version": "' + "x" * 5000 + '"}'):
             (self.dir / "manifest.json").write_text(bad)
             store = GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest")
-            self.assertIsNone(store.version, bad)
+            self.assertIsNone(store.version, bad[:20])
 
     def _offer(self, base: str, version: str = "2026-11", **file_overrides) -> dict:
         files = {}
@@ -315,6 +315,14 @@ class StoreTests(unittest.TestCase):
         offer["files"]["asn"]["url"] = "https://abc.supabase.co/storage/v1/object/public/geoip/x"
         self.assertFalse(store.note_offer(offer))
         self.assertGreaterEqual(store.offers_rejected, 11)
+
+    def test_treats_an_omitted_default_port_as_the_same_origin(self) -> None:
+        store = GeoipStore(self.dir, "https://abc.supabase.co:443/functions/v1/ingest")
+        self.assertTrue(store.note_offer(self._offer("https://abc.supabase.co")))
+        store = GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest")
+        self.assertTrue(store.note_offer(self._offer("https://abc.supabase.co:443")))
+        self.assertFalse(store.note_offer(self._offer("https://abc.supabase.co:8443")))
+        self.assertFalse(store.note_offer(self._offer("https://abc.supabase.co:99999")))
 
     def test_ignores_offers_that_are_not_newer(self) -> None:
         install_files(self.dir, "2026-11", country_db(), asn_db())
@@ -379,6 +387,7 @@ class FileServer:
         self.reject_labels = False
         self.rate_limit_next = 0
         self.truncate_next = 0
+        self.deep_next = 0
         self.received: list[dict] = []
 
     def handle_ingest(self, h: http.server.BaseHTTPRequestHandler) -> None:
@@ -410,7 +419,9 @@ class FileServer:
             h.send_response(400)
             h.end_headers()
             return
-        if self.reject_labels and any("enrichment" in ev or "src_asn" in ev for ev in payload["events"]):
+        if self.reject_labels and any(
+            k in ev for ev in payload["events"] for k in ("src_country", "src_asn", "src_as_org", "enrichment")
+        ):
             h.send_response(400)
             h.end_headers()
             return
@@ -419,6 +430,9 @@ class FileServer:
         if self.offer and "geoip" in status and status["geoip"].get("version") != self.offer["version"]:
             body["geoip_update"] = self.offer
         data = json.dumps(body).encode("utf-8")
+        if self.deep_next > 0:
+            self.deep_next -= 1
+            data = b"[" * 30_000 + b"]" * 30_000  # under 64 KiB, deeper than the parser allows
         if self.truncate_next > 0:
             # Accepted, but the chunked body ends mid-chunk (http.client
             # raises IncompleteRead, which is not an OSError).
@@ -522,6 +536,67 @@ class UpdateTests(unittest.TestCase):
         store._retry_after = 0.0
         store.note_offer(offer)
         self.assertTrue(store.update_if_offered())
+
+    def test_corrupt_deflate_data_is_an_update_failure(self) -> None:
+        store = GeoipStore(self.dir, self.ingest_url)
+        offer = self.srv.publish("2026-11", country_db(), asn_db())
+        path = "/storage/v1/object/sign/geoip/dbip-lite/2026-11/country.mmdb.gz"
+        good = self.srv.files[path]
+        bad = good[:10] + bytes([good[10] ^ 0xFF]) + b"\xff" * 64 + good[75:]  # valid header, broken stream
+        self.srv.files[path] = bad
+        offer["files"]["country"].update(gz_sha256=hashlib.sha256(bad).hexdigest(), gz_bytes=len(bad))
+        store.note_offer(offer)
+        self.assertFalse(store.update_if_offered())  # no exception escapes
+        self.assertEqual(store.update_failures, 1)
+        self.assertGreater(store._retry_after, time.monotonic())
+
+    def test_checks_the_offer_age_before_each_download_and_backs_off_from_the_failure(self) -> None:
+        from unittest import mock
+
+        store = GeoipStore(self.dir, self.ingest_url)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
+        start = store._offer_at
+        clock = iter([start + 1, start + 2, start + geoip.OFFER_MAX_AGE_SECONDS + 5])
+        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: next(clock)):
+            self.assertFalse(store.update_if_offered())
+        asn_path = "/storage/v1/object/sign/geoip/dbip-lite/2026-11/asn.mmdb.gz"
+        self.assertFalse(any(r.startswith(asn_path) for r in self.srv.requests), "expired URL not used")
+        # Failure backoff counts from the failure time.
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db(asn_for_8=64512)))
+        fail_at = store._offer_at + 100
+        clock2 = iter([store._offer_at + 1, store._offer_at + 2, store._offer_at + 3, fail_at])
+        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: next(clock2)):
+            self.assertFalse(store.update_if_offered())
+        self.assertEqual(store._retry_after, fail_at + geoip.UPDATE_FAILURE_BACKOFF_SECONDS)
+
+    def test_keeps_the_previous_pair_when_the_directory_sync_fails(self) -> None:
+        from unittest import mock
+
+        install_files(self.dir, "2026-10", country_db(), asn_db())
+        store = GeoipStore(self.dir, self.ingest_url)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
+        real_fsync = geoip.os.fsync
+        dir_fd_holder: list[int] = []
+        real_open = geoip.os.open
+
+        def tracking_open(path, flags, *args):
+            fd = real_open(path, flags, *args)
+            if Path(path) == self.dir:
+                dir_fd_holder.append(fd)
+            return fd
+
+        def failing_fsync(fd):
+            if fd in dir_fd_holder:
+                raise OSError("fsync not supported")
+            return real_fsync(fd)
+
+        with mock.patch.object(geoip.os, "open", side_effect=tracking_open), mock.patch.object(
+            geoip.os, "fsync", side_effect=failing_fsync
+        ):
+            self.assertTrue(store.update_if_offered())
+        self.assertEqual(store.version, "2026-11")
+        names = sorted(p.name for p in self.dir.glob("*.mmdb"))
+        self.assertIn("country-2026-10.mmdb", names, "previous pair kept when the switch may not be durable")
 
     def test_skips_an_offer_whose_urls_are_about_to_expire(self) -> None:
         store = GeoipStore(self.dir, self.ingest_url)
@@ -627,8 +702,8 @@ class ShipperEnrichmentTests(unittest.TestCase):
             delivered = [ev for p in self.srv.received for ev in p["events"]]
             self.assertEqual(len(delivered), 2, "labeled events are resent without labels, not dropped")
             for ev in delivered:
-                self.assertNotIn("src_asn", ev)
-                self.assertNotIn("enrichment", ev)
+                for key in ("src_country", "src_asn", "src_as_org", "enrichment"):
+                    self.assertNotIn(key, ev)
             self.assertEqual(shipper.metrics.enrichment_stripped, 2)
             self.assertEqual(shipper.metrics.dropped_invalid, 0)
             statuses = [p.get("sensor_status") for p in self.srv.received if p.get("sensor_status")]
@@ -659,6 +734,16 @@ class ShipperEnrichmentTests(unittest.TestCase):
         shipper = EventShipper(self.config)
         try:
             shipper.ingest_jsonl_lines([self._line("8.8.8.8", 7)])
+            self.assertTrue(shipper.flush_once())
+            self.assertEqual(shipper.spool.count(), 0)
+        finally:
+            shipper.close()
+
+    def test_a_deeply_nested_accepted_response_does_not_fail_the_batch(self) -> None:
+        self.srv.deep_next = 1
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 9)])
             self.assertTrue(shipper.flush_once())
             self.assertEqual(shipper.spool.count(), 0)
         finally:

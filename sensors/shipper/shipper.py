@@ -1087,7 +1087,7 @@ class EventShipper:
             if len(raw) > RESPONSE_MAX_BYTES:
                 return
             body = json.loads(raw.decode("utf-8"))
-        except (http.client.HTTPException, OSError, ValueError):
+        except (http.client.HTTPException, OSError, ValueError, RecursionError):
             # The batch was accepted; the offer is optional (a truncated body
             # must never fail delivery).
             return

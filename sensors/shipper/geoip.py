@@ -30,6 +30,7 @@ import re
 import struct
 import sys
 import time
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -60,6 +61,7 @@ DOWNLOAD_TIMEOUT_SECONDS = 60.0
 # Signed URLs live 10 minutes; do not start a download close to expiry.
 OFFER_MAX_AGE_SECONDS = 480.0
 UPDATE_FAILURE_BACKOFF_SECONDS = 3600.0
+MANIFEST_MAX_BYTES = 4096
 
 SOURCE = "dbip-lite"
 VERSION_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -351,7 +353,7 @@ class GeoipStore:
     def __init__(self, directory: Path, ingest_url: str) -> None:
         self.directory = directory
         ingest = urllib.parse.urlparse(ingest_url)
-        self._ingest_origin = (ingest.scheme.lower(), (ingest.hostname or "").lower(), ingest.port)
+        self._ingest_origin = self._origin(ingest)
         self.version: str | None = None
         self._country: MmdbReader | None = None
         self._asn: MmdbReader | None = None
@@ -372,7 +374,11 @@ class GeoipStore:
         try:
             if not manifest_path.exists():
                 return
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8")[:4096])
+            with open(manifest_path, "rb") as fh:
+                raw_manifest = fh.read(MANIFEST_MAX_BYTES + 1)
+            if len(raw_manifest) > MANIFEST_MAX_BYTES:
+                raise MmdbError("manifest too large")
+            manifest = json.loads(raw_manifest.decode("utf-8"))
             if not isinstance(manifest, dict):
                 raise MmdbError("manifest is not an object")
             version = manifest.get("version")
@@ -393,7 +399,7 @@ class GeoipStore:
                 if not EXPECTED_TYPE[kind].match(reader.database_type):
                     raise MmdbError(f"{kind} database has an unexpected type")
                 readers[kind] = reader
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             # A partial update or damaged file: run without enrichment and
             # report no version, so ingest offers the release again.
             self.last_error = f"load: {type(exc).__name__}"
@@ -462,11 +468,9 @@ class GeoipStore:
         if not isinstance(url, str) or len(url) > 4096:
             return False
         parsed = urllib.parse.urlparse(url)
-        try:
-            port = parsed.port
-        except ValueError:
+        origin = self._origin(parsed)
+        if origin is None:
             return False
-        origin = (parsed.scheme.lower(), (parsed.hostname or "").lower(), port)
         return (
             origin == self._ingest_origin
             and origin[0] in ("https", "http")
@@ -474,6 +478,20 @@ class GeoipStore:
             and not parsed.password
             and bool(SIGNED_PATH_RE.match(parsed.path))
         )
+
+    @staticmethod
+    def _origin(parsed: urllib.parse.ParseResult) -> tuple[str, str, int] | None:
+        """(scheme, host, effective port): an omitted port means the default."""
+        scheme = parsed.scheme.lower()
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
+        if port is None:
+            port = {"https": 443, "http": 80}.get(scheme)
+        if port is None:
+            return None
+        return (scheme, (parsed.hostname or "").lower(), port)
 
     def note_offer(self, offer: Any) -> bool:
         """Remember a valid, newer release offered in an ingest response."""
@@ -532,7 +550,7 @@ class GeoipStore:
                     if out.tell() + len(chunk) > MAX_MMDB_BYTES:
                         raise ValueError("decompressed database exceeds the size cap")
                     out.write(chunk)
-        except (OSError, EOFError) as exc:
+        except (OSError, EOFError, zlib.error) as exc:
             raise ValueError("database is not valid gzip") from exc
         return out.getvalue()
 
@@ -549,6 +567,10 @@ class GeoipStore:
             staged: dict[str, tuple[bytes, MmdbReader]] = {}
             for kind in ("country", "asn"):
                 f = offer["files"][kind]
+                # Check before every download: the first file's download and
+                # checks take time, and each start must stay inside the margin.
+                if time.monotonic() - self._offer_at > OFFER_MAX_AGE_SECONDS:
+                    return False  # the next batch brings fresh URLs
                 gz_bytes = self._download(f["url"], f["gz_bytes"])
                 if hashlib.sha256(gz_bytes).hexdigest() != f["gz_sha256"]:
                     raise ValueError(f"{kind} download hash mismatch")
@@ -563,7 +585,8 @@ class GeoipStore:
             # Never log the URL (it carries a token).
             self.update_failures += 1
             self.last_error = f"update: {type(exc).__name__}: {str(exc)[:80] if isinstance(exc, ValueError) else ''}"
-            self._retry_after = mono + UPDATE_FAILURE_BACKOFF_SECONDS
+            # Back off from the failure, not from the start of the attempt.
+            self._retry_after = time.monotonic() + UPDATE_FAILURE_BACKOFF_SECONDS
             sys.stderr.write(f"geoip update failed; keeping {self.version or 'no database'}\n")
             return False
         self.updates += 1
@@ -604,9 +627,15 @@ class GeoipStore:
                 os.fsync(dir_fd)
             finally:
                 os.close(dir_fd)
+            synced = True
         except OSError:
-            pass
+            synced = False
         self._swap(version, staged["country"][1], staged["asn"][1])
+        if not synced:
+            # The manifest rename may not be durable yet: after a crash it
+            # could still name the previous pair, so keep that pair on disk.
+            # The next successful install removes it.
+            return
         # The previous pair is no longer referenced: remove it.
         keep = {self._file_name("country", version), self._file_name("asn", version)}
         for old in self.directory.glob("*.mmdb"):
