@@ -341,6 +341,7 @@ async function fetchSourceContext(
         .eq("dimension", "asn")
         .not("dimension_key", "in", "(other,unknown,total)")
         .order("unique_source_count", { ascending: false })
+        .order("event_count", { ascending: false })
         .order("dimension_key", { ascending: true })
         .limit(SOURCE_CONTEXT_ASN_LIMIT),
       view().eq("dimension", "asn").in("dimension_key", ["other", "unknown", "total"]),

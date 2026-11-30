@@ -416,7 +416,7 @@ export default async function ActivityPage() {
       </Panel>
 
       {/* Source countries: last complete UTC day, k-thresholded (#113 A5) */}
-      {hasMappableCountries(data.sourceContext1d) ? (
+      {data.sourceContext1d.status === "unavailable" || hasMappableCountries(data.sourceContext1d) ? (
         <SourceContextPanels context={data.sourceContext1d} showLists={false} />
       ) : null}
 
