@@ -673,6 +673,23 @@ enrichment_source = null, enrichment_db_version = null where sensor_id =
 '<rolled-back sensor id>' and received_at >= '<rollback time>';`. Keep the
 sensor filter: other sensors may still be labeling correctly. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
+Public source context (#113 A5): the 15-minute maintenance rebuilds
+`source_context_daily_counts` (private, long-term) and
+`source_context_window_counts` (last 1, 7, and 30 complete UTC days) from the
+labels. The dashboard reads `public_source_context`, which names a country,
+ASN, or network type only when at least 3 distinct sources share it and merges
+the rest into `other`. Rollout order: migration
+`20261130000001_public_source_context.sql` (it backfills both tables), then the
+web deploy (an older view-less database shows the empty state instead of an
+error). Check after the migration (operator, read-only):
+`select window_days, dimension, count(*), sum(unique_source_count) from
+public.source_context_window_counts group by 1, 2 order by 1, 2;` and, as
+`anon`, that `public_source_context` returns no key below 3 sources. A labeled
+event appears in the windows only after its UTC day is complete and past
+01:00 UTC. Labels removed by the rollback above drop out of the daily rows and
+windows on the next maintenance run for days still inside the rollup window;
+older daily rows are frozen history and need an explicit delete.
+
 ### Conditions to check
 
 Check these five operational conditions regularly (no mandatory third-party

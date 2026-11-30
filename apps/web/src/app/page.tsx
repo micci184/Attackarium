@@ -7,7 +7,7 @@ import { PROTOCOL_COLORS, ProtocolBadge } from "@/components/protocol-badge";
 import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 import { PageHeader, Panel, PanelHeader } from "@/components/ui";
 import { VolumeChart } from "@/components/volume-chart";
-import { WorldGeoMap } from "@/components/world-geo-map";
+import { SourceContextPanels } from "@/components/source-context-panels";
 import {
   formatCount,
   formatEventTypeLabel,
@@ -17,7 +17,7 @@ import {
   safeDisplayText,
 } from "@/lib/format";
 import { getOverviewData } from "@/lib/observatory";
-import { buildWorldMapData } from "@/lib/world-map";
+import { hasSourceContext } from "@/lib/source-context";
 
 function formatPriorWindow(current: number, prior: number): string {
   const delta = current - prior;
@@ -33,7 +33,6 @@ export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
   const data = await getOverviewData();
-  const worldMapData = buildWorldMapData(data.regionTotals24h);
   const hasRegionOrAsn = data.recentEvents.some(
     (ev) => Boolean(ev.src_country) || Boolean(ev.src_asn),
   );
@@ -416,17 +415,9 @@ export default async function ActivityPage() {
         </div>
       </Panel>
 
-      {/* Optional GeoIP map only when real region data is available */}
-      {worldMapData.totalMapped > 0 ? (
-        <WorldGeoMap
-          data={worldMapData}
-          title="Observed Source Regions (24h · GeoIP Estimate)"
-          subtitle={
-            data.is24hBreakdownSampled
-              ? `Secondary view from the latest ${formatCount(data.sampled24hCount)} sampled events (raw IPs excluded)`
-              : "Secondary country/region view. Raw IPs and exact locations are excluded."
-          }
-        />
+      {/* Source countries: last complete UTC day, k-thresholded (#113 A5) */}
+      {hasSourceContext(data.sourceContext1d) ? (
+        <SourceContextPanels context={data.sourceContext1d} showLists={false} />
       ) : null}
 
       {/* 8. Sensor Status & Observation Coverage */}

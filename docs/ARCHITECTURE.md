@@ -87,6 +87,10 @@ URLs, follow redirects, or pass payloads to a shell.
    daily `geoip-refresh` job has stored a newer one, the 200 response carries
    `geoip_update` with 10-minute signed URLs on the project host and the
    expected SHA-256 values, so the sensor updates without new egress.
+   The dashboard shows these labels only as counts of distinct sources over
+   complete UTC days (`public_source_context`, #113 A5): a country, ASN, or
+   network type is named only once three distinct sources share it; the rest
+   is grouped as `other`. The page links the DB-IP attribution (CC BY 4.0).
 5. Background jobs roll up hourly/daily aggregates, record observed patterns and
    sensor coverage gaps, enforce configurable retention on detailed records, and
    (Phase 2) enrich events with deterministic rules and CVE/KEV/EPSS context.

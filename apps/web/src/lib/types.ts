@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { SourceContext } from "./source-context.ts";
 
 export const ProtocolSchema = z.enum([
   "ssh",
@@ -271,12 +272,12 @@ export interface OverviewData {
   rollupPendingEvents24h: number;
   hourlySeries: TrendBucket[];
   noteworthy: NoteworthyObservation[];
-  uniqueCountries24h: number;
   activeSensorCount: number;
   healthySensorCount: number;
   sensors: OverviewSensor[];
   protocolBreakdown: Array<{ protocol: Protocol; count: number; sharePct: number }>;
-  regionTotals24h: Array<{ country: string; count: number }>;
+  /** Source country / ASN / network type for the last complete UTC day (k-thresholded). */
+  sourceContext1d: SourceContext;
   patterns24h: PatternTotal[];
   patternCveContext24h: PatternCveContext[];
   httpPaths24h: HttpPathTotal[];
@@ -299,8 +300,8 @@ export interface TrendsData {
   coverageGaps: PublicSensorStatusEvent[];
   protocolTotals: Array<{ protocol: Protocol; count: number }>;
   portTotals: Array<{ dstPort: number; protocol: Protocol; count: number }>;
-  regionTotals: Array<{ country: string; count: number }>;
-  asnTotals: Array<{ asn: string; count: number }>;
+  /** Source country / ASN / network type for the matching complete-day window (k-thresholded). */
+  sourceContext: SourceContext;
   patterns: PatternTotal[];
   patternCveContext: PatternCveContext[];
   httpPaths: HttpPathTotal[];
