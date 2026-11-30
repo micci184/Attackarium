@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from geoip import GeoipStore
+from geoip import GeoipStore, read_bounded
 
 EVENT_NAMESPACE_UUID = uuid.UUID("7f3d56f8-3d1d-4d0e-942c-0df9b7489f41")
 SPOOL_MAX_AGE_SECONDS = 24 * 60 * 60
@@ -53,6 +53,8 @@ PROC_NET_MAX_BYTES = 4 * 1024 * 1024
 TCP_LISTEN_STATE = "0A"
 # Accepted-batch responses are small JSON; a newer-database offer adds two URLs.
 RESPONSE_MAX_BYTES = 64 * 1024
+# Time allowed for reading an optional offer from an accepted response.
+RESPONSE_READ_SECONDS = 5.0
 # Event fields added by local enrichment (#113).
 ENRICHMENT_KEYS = ("src_country", "src_asn", "src_as_org", "enrichment")
 def _iso_seconds(value: str) -> str:
@@ -1055,13 +1057,14 @@ class EventShipper:
             },
         )
 
+        sent_at = time.monotonic()
         try:
             with urllib.request.urlopen(
                 req, timeout=self.config.http_timeout_seconds
             ) as resp:
                 if 200 <= resp.status < 300:
                     if status is not None and "geoip" in status and self.geoip is not None:
-                        self._note_geoip_offer(resp)
+                        self._note_geoip_offer(resp, sent_at)
                     return ("ok", resp.status, None)
                 return ("transient", resp.status, None)
         except urllib.error.HTTPError as exc:
@@ -1080,10 +1083,10 @@ class EventShipper:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return (f"network:{type(exc).__name__}", None, None)
 
-    def _note_geoip_offer(self, resp: Any) -> None:
+    def _note_geoip_offer(self, resp: Any, sent_at: float) -> None:
         """Read a newer-database offer from an accepted response (#113)."""
         try:
-            raw = resp.read(RESPONSE_MAX_BYTES + 1)
+            raw = read_bounded(resp, RESPONSE_MAX_BYTES + 1, time.monotonic() + RESPONSE_READ_SECONDS)
             if len(raw) > RESPONSE_MAX_BYTES:
                 return
             body = json.loads(raw.decode("utf-8"))
@@ -1092,7 +1095,7 @@ class EventShipper:
             # must never fail delivery).
             return
         if isinstance(body, dict) and "geoip_update" in body and self.geoip is not None:
-            self.geoip.note_offer(body["geoip_update"])
+            self.geoip.note_offer(body["geoip_update"], started_at=sent_at)
 
     def update_geoip(self) -> bool:
         """Install a pending database offer, outside the send path."""
@@ -1169,6 +1172,32 @@ class EventShipper:
                 self.metrics.dropped_invalid += 1
                 self.metrics.last_error = "http_400_dropped"
                 return True
+
+            # An ingest that rejects the label fields rejects every labeled
+            # event: try the whole batch without labels once before isolating
+            # events one by one (which would cost several requests per event).
+            if any(k in ev for ev in events for k in ENRICHMENT_KEYS):
+                bare_events = [{k: v for k, v in ev.items() if k not in ENRICHMENT_KEYS} for ev in events]
+                bare = self._send_events(bare_events, now_sec)
+                if bare[0] == "ok":
+                    self.spool.delete_seqs(seqs)
+                    self.metrics.batches_sent += 1
+                    self.metrics.events_delivered += len(events)
+                    self.metrics.enrichment_stripped += sum(
+                        1 for ev in events if any(k in ev for k in ENRICHMENT_KEYS)
+                    )
+                    self._last_heartbeat_sec = current_sec
+                    self.consecutive_failures = 0
+                    self.metrics.last_error = None
+                    self.metrics.last_retry_after_seconds = None
+                    self.metrics.last_delivery_at = dt.datetime.now(dt.timezone.utc).isoformat().replace(
+                        "+00:00", "Z"
+                    )
+                    return True
+                if bare[0] != "permanent_400":
+                    self._record_failure(f"http_{bare[1]}" if bare[1] else bare[0], bare[2])
+                    return False
+                # Still 400: an unrelated invalid event; isolate as before.
 
             progressed = False
             for seq, ev in batch:

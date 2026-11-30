@@ -652,8 +652,10 @@ After a shipper update, check:
   grows with traffic. `enrichment_stripped` > 0 means an ingest rejected the
   labels, so check the ingest version.
 - `sensors.geoip_version` in Supabase matches the shipper's version.
-- New `attack_events` rows have `enrichment_source = 'dbip-lite'` when the
-  source is a global address (private and documentation ranges stay NULL).
+- New `attack_events` rows have `enrichment_source = 'dbip-lite'` when at
+  least one database has a usable record for the source (a global address can
+  be missing from both; private and documentation ranges always stay NULL).
+  Look at the share of labeled rows over a few hours rather than one event.
 
 A failed download or check keeps the current database, logs only "geoip update
 failed" (never the signed URL), and backs off for an hour.

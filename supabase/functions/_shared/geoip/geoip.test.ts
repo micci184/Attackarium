@@ -160,6 +160,13 @@ describe("MMDB reader", () => {
     assert.throws(() => new MmdbReader(db).lookup(ipv4Bytes("8.8.8.8")), MmdbError);
   });
 
+  it("requires the 16-byte separator to be zero", () => {
+    const db = countryDb();
+    const separator = new MmdbReader(db).metadata.nodeCount * 6;
+    db[separator + 7] = 1;
+    assert.throws(() => new MmdbReader(db), /separator/);
+  });
+
   it("rejects reserved records that point into the separator", () => {
     const db = countryDb();
     const reserved = new MmdbReader(db).metadata.nodeCount + 1;

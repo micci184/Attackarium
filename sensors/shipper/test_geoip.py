@@ -200,6 +200,12 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(MmdbError, "too much data"):
             MmdbReader(blob)
 
+    def test_requires_a_zero_separator(self) -> None:
+        db = bytearray(country_db())
+        db[MmdbReader(bytes(db)).node_count * 6 + 7] = 1
+        with self.assertRaisesRegex(MmdbError, "separator"):
+            MmdbReader(bytes(db))
+
     def test_validation(self) -> None:
         validate_database("country", MmdbReader(country_db()))
         validate_database("asn", MmdbReader(asn_db()))
@@ -250,6 +256,24 @@ class StoreTests(unittest.TestCase):
             self.assertFalse(store.enrich(ev), bad)
             self.assertNotIn("enrichment", ev)
         self.assertFalse(store.enrich({}))
+
+    def test_rejects_labels_and_versions_with_a_trailing_newline(self) -> None:
+        nets = [
+            ("8.8.8.0", 24, {"country": {"iso_code": "US"}}),
+            ("1.1.1.0", 24, {"country": {"iso_code": "AU"}}),
+            ("9.9.9.0", 24, {"country": {"iso_code": "US\n"}}),
+        ]
+        install_files(self.dir, "2026-11", build_mmdb(nets, database_type="DBIP-Country-Lite"), asn_db())
+        store = GeoipStore(self.dir, "https://abc.supabase.co/functions/v1/ingest")
+        ev = {"src_ip": "9.9.9.9"}
+        store.enrich(ev)
+        self.assertNotIn("src_country", ev)
+        offer = self._offer("https://abc.supabase.co", "2026-12")
+        offer["version"] = "2026-12\n"
+        self.assertFalse(store.note_offer(offer))
+        offer = self._offer("https://abc.supabase.co", "2026-12")
+        offer["files"]["asn"]["gz_sha256"] = "a" * 64 + "\n"
+        self.assertFalse(store.note_offer(offer))
 
     def test_sanitizes_the_organization(self) -> None:
         # Use a global address for the organization test.
@@ -338,6 +362,7 @@ class FileServer:
         self.files: dict[str, bytes] = {}
         self.redirects: set[str] = set()
         self.redirect_target_of = ""
+        self.trickle = False
         self.requests: list[str] = []
         outer = self
 
@@ -370,6 +395,15 @@ class FileServer:
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                if outer.trickle:
+                    try:
+                        for i in range(0, len(body), 16):
+                            self.wfile.write(body[i : i + 16])
+                            self.wfile.flush()
+                            time.sleep(0.05)
+                    except OSError:
+                        pass
+                    return
                 self.wfile.write(body)
 
             def do_POST(self) -> None:
@@ -388,9 +422,13 @@ class FileServer:
         self.rate_limit_next = 0
         self.truncate_next = 0
         self.deep_next = 0
+        self.trickle_response_next = 0
+        self.respond_delay = 0.0
+        self.posts = 0
         self.received: list[dict] = []
 
     def handle_ingest(self, h: http.server.BaseHTTPRequestHandler) -> None:
+        self.posts += 1
         raw = h.rfile.read(int(h.headers.get("Content-Length", "0"))).decode("utf-8")
         expected = "sha256=" + compute_hmac_sha256_hex(
             TEST_SECRET,
@@ -430,6 +468,24 @@ class FileServer:
         if self.offer and "geoip" in status and status["geoip"].get("version") != self.offer["version"]:
             body["geoip_update"] = self.offer
         data = json.dumps(body).encode("utf-8")
+        if self.respond_delay:
+            time.sleep(self.respond_delay)
+        if self.trickle_response_next > 0:
+            # Accepted, then the body trickles in far slower than it should.
+            self.trickle_response_next -= 1
+            padded = data + b" " * 4000
+            h.send_response(200)
+            h.send_header("Content-Type", "application/json")
+            h.send_header("Content-Length", str(len(padded)))
+            h.end_headers()
+            try:
+                for i in range(len(padded)):
+                    h.wfile.write(padded[i : i + 1])
+                    h.wfile.flush()
+                    time.sleep(0.01)
+            except OSError:
+                pass
+            return
         if self.deep_next > 0:
             self.deep_next -= 1
             data = b"[" * 30_000 + b"]" * 30_000  # under 64 KiB, deeper than the parser allows
@@ -556,18 +612,35 @@ class UpdateTests(unittest.TestCase):
         store = GeoipStore(self.dir, self.ingest_url)
         store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
         start = store._offer_at
-        clock = iter([start + 1, start + 2, start + geoip.OFFER_MAX_AGE_SECONDS + 5])
-        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: next(clock)):
+        now = [start + 1]
+        real_download = store._download
+
+        def download_then(jump_to):
+            def wrapped(url, size, deadline):
+                data = real_download(url, size, deadline)
+                now[0] = jump_to
+                return data
+
+            return wrapped
+
+        # The country download ends past the margin: the ASN URL is not used.
+        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: now[0]), mock.patch.object(
+            store, "_download", side_effect=download_then(start + geoip.OFFER_MAX_AGE_SECONDS + 5)
+        ):
             self.assertFalse(store.update_if_offered())
         asn_path = "/storage/v1/object/sign/geoip/dbip-lite/2026-11/asn.mmdb.gz"
         self.assertFalse(any(r.startswith(asn_path) for r in self.srv.requests), "expired URL not used")
-        # Failure backoff counts from the failure time.
+        self.assertEqual(store.update_failures, 0)
+
+        # A failure later in the attempt backs off from the failure time.
         store.note_offer(self.srv.publish("2026-11", country_db(), asn_db(asn_for_8=64512)))
-        fail_at = store._offer_at + 100
-        clock2 = iter([store._offer_at + 1, store._offer_at + 2, store._offer_at + 3, fail_at])
-        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: next(clock2)):
+        t0 = store._offer_at
+        now[0] = t0 + 1
+        with mock.patch.object(geoip.time, "monotonic", side_effect=lambda: now[0]), mock.patch.object(
+            store, "_download", side_effect=download_then(t0 + 100)
+        ):
             self.assertFalse(store.update_if_offered())
-        self.assertEqual(store._retry_after, fail_at + geoip.UPDATE_FAILURE_BACKOFF_SECONDS)
+        self.assertEqual(store._retry_after, t0 + 100 + geoip.UPDATE_FAILURE_BACKOFF_SECONDS)
 
     def test_keeps_the_previous_pair_when_the_directory_sync_fails(self) -> None:
         from unittest import mock
@@ -575,28 +648,38 @@ class UpdateTests(unittest.TestCase):
         install_files(self.dir, "2026-10", country_db(), asn_db())
         store = GeoipStore(self.dir, self.ingest_url)
         store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
-        real_fsync = geoip.os.fsync
-        dir_fd_holder: list[int] = []
-        real_open = geoip.os.open
-
-        def tracking_open(path, flags, *args):
-            fd = real_open(path, flags, *args)
-            if Path(path) == self.dir:
-                dir_fd_holder.append(fd)
-            return fd
-
-        def failing_fsync(fd):
-            if fd in dir_fd_holder:
-                raise OSError("fsync not supported")
-            return real_fsync(fd)
-
-        with mock.patch.object(geoip.os, "open", side_effect=tracking_open), mock.patch.object(
-            geoip.os, "fsync", side_effect=failing_fsync
-        ):
+        # The sync before the manifest switch works; the final one fails.
+        with mock.patch.object(store, "_sync_directory", side_effect=[True, False]):
             self.assertTrue(store.update_if_offered())
         self.assertEqual(store.version, "2026-11")
         names = sorted(p.name for p in self.dir.glob("*.mmdb"))
         self.assertIn("country-2026-10.mmdb", names, "previous pair kept when the switch may not be durable")
+
+    def test_stops_before_the_manifest_switch_when_the_new_pair_is_not_durable(self) -> None:
+        from unittest import mock
+
+        install_files(self.dir, "2026-10", country_db(), asn_db())
+        store = GeoipStore(self.dir, self.ingest_url)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
+        with mock.patch.object(store, "_sync_directory", return_value=False):
+            self.assertFalse(store.update_if_offered())
+        self.assertEqual(store.version, "2026-10")
+        self.assertEqual(json.loads((self.dir / "manifest.json").read_text())["version"], "2026-10")
+        self.assertEqual(GeoipStore(self.dir, self.ingest_url).version, "2026-10")
+
+    def test_a_slow_download_gives_up_at_the_update_deadline(self) -> None:
+        from unittest import mock
+
+        store = GeoipStore(self.dir, self.ingest_url)
+        store.note_offer(self.srv.publish("2026-11", country_db(), asn_db()))
+        self.srv.trickle = True
+        started = time.monotonic()
+        with mock.patch.object(geoip, "UPDATE_DEADLINE_SECONDS", 0.5), mock.patch.object(
+            geoip, "DOWNLOAD_CHUNK_BYTES", 16
+        ):
+            self.assertFalse(store.update_if_offered())
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("TimeoutError", store.last_error or "")
 
     def test_skips_an_offer_whose_urls_are_about_to_expire(self) -> None:
         store = GeoipStore(self.dir, self.ingest_url)
@@ -746,6 +829,50 @@ class ShipperEnrichmentTests(unittest.TestCase):
             shipper.ingest_jsonl_lines([self._line("8.8.8.8", 9)])
             self.assertTrue(shipper.flush_once())
             self.assertEqual(shipper.spool.count(), 0)
+        finally:
+            shipper.close()
+
+    def test_a_trickling_accepted_response_does_not_hold_delivery(self) -> None:
+        from unittest import mock
+
+        import shipper as shipper_module
+
+        self.srv.trickle_response_next = 1
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 10)])
+            started = time.monotonic()
+            with mock.patch.object(shipper_module, "RESPONSE_READ_SECONDS", 0.3):
+                self.assertTrue(shipper.flush_once())
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual(shipper.spool.count(), 0)
+        finally:
+            shipper.close()
+
+    def test_the_offer_age_counts_from_before_the_request(self) -> None:
+        self.srv.publish("2026-11", country_db(), asn_db())
+        self.srv.respond_delay = 1.0
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 11)])
+            self.assertTrue(shipper.flush_once())
+            self.assertGreaterEqual(time.monotonic() - shipper.geoip._offer_at, 1.0)
+        finally:
+            shipper.close()
+
+    def test_rejected_labels_are_stripped_for_the_whole_batch_in_one_resend(self) -> None:
+        install_files(self.config.geoip_dir, "2026-11", country_db(), asn_db())
+        self.srv.reject_labels = True
+        shipper = EventShipper(self.config)
+        try:
+            shipper.ingest_jsonl_lines([self._line("8.8.8.8", 20 + i) for i in range(10)])
+            self.assertTrue(shipper.flush_once())
+            self.assertEqual(shipper.spool.count(), 0)
+            self.assertEqual(len([e for p in self.srv.received for e in p["events"]]), 10)
+            # Bounded per batch (status narrowing runs first because a 400 does
+            # not say which part was rejected), not per event.
+            self.assertLessEqual(self.srv.posts, 6)
+            self.assertEqual(shipper.metrics.enrichment_stripped, 10)
         finally:
             shipper.close()
 

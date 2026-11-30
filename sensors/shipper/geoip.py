@@ -57,7 +57,11 @@ MAX_BYTES_PER_DECODE = 4 * 1024 * 1024
 # Same caps as the refresh job (files are about 5 MB / 9 MB today).
 MAX_GZ_BYTES = 32 * 1024 * 1024
 MAX_MMDB_BYTES = 64 * 1024 * 1024
-DOWNLOAD_TIMEOUT_SECONDS = 60.0
+# Per blocking socket operation, and for the whole update (both files): a
+# slow but steady transfer must not hold the delivery loop for long.
+DOWNLOAD_TIMEOUT_SECONDS = 30.0
+UPDATE_DEADLINE_SECONDS = 120.0
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
 # Signed URLs live 10 minutes; do not start a download close to expiry.
 OFFER_MAX_AGE_SECONDS = 480.0
 UPDATE_FAILURE_BACKOFF_SECONDS = 3600.0
@@ -261,6 +265,8 @@ class MmdbReader:
         data_start = self.search_tree_size + DATA_SECTION_SEPARATOR
         if self.node_count < 1 or data_start > marker:
             raise MmdbError("search tree does not fit in the file")
+        if buf[self.search_tree_size : data_start] != bytes(DATA_SECTION_SEPARATOR):
+            raise MmdbError("data section separator is not zero")
         self._data = _Decoder(buf, data_start, marker)
         self._ipv4_start: int | None = None
 
@@ -328,7 +334,7 @@ def validate_database(kind: str, reader: MmdbReader, now: float | None = None) -
                 raise MmdbError("asn database failed a known lookup")
         else:
             country = record.get("country")
-            if not isinstance(country, dict) or not COUNTRY_RE.match(str(country.get("iso_code", ""))):
+            if not isinstance(country, dict) or not COUNTRY_RE.fullmatch(str(country.get("iso_code", ""))):
                 raise MmdbError("country database failed a known lookup")
     if reader.lookup(ipaddress.ip_address("10.0.0.1").packed) is not None:
         raise MmdbError(f"{kind} database maps a private address")
@@ -340,6 +346,28 @@ def _clean_org(value: Any) -> str | None:
     text = "".join(ch if ch.isprintable() else " " for ch in value)
     text = " ".join(text.split())[:MAX_AS_ORG_CHARS].strip()
     return text or None
+
+
+def read_bounded(resp: Any, limit: int, deadline: float, chunk: int = 4096) -> bytes:
+    """Read up to `limit` bytes, giving up once the monotonic `deadline` passes.
+
+    A single read still waits at most the socket timeout, so a response that
+    trickles data cannot hold the caller much past the deadline.
+    """
+    parts: list[bytes] = []
+    total = 0
+    # read1 returns what one socket read delivers; read(n) would block until
+    # n bytes arrive, so the deadline would only be checked every n bytes.
+    reader = getattr(resp, "read1", None) or resp.read
+    while total < limit:
+        if time.monotonic() > deadline:
+            raise TimeoutError("read deadline passed")
+        part = reader(min(chunk, limit - total))
+        if not part:
+            break
+        parts.append(part)
+        total += len(part)
+    return b"".join(parts)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -382,13 +410,13 @@ class GeoipStore:
             if not isinstance(manifest, dict):
                 raise MmdbError("manifest is not an object")
             version = manifest.get("version")
-            if not isinstance(version, str) or not VERSION_RE.match(version):
+            if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
                 raise MmdbError("manifest version invalid")
             readers: dict[str, MmdbReader] = {}
             for kind in ("country", "asn"):
                 expected = manifest.get(f"{kind}_mmdb_sha256")
                 path = self.directory / self._file_name(kind, version)
-                if not isinstance(expected, str) or not SHA256_RE.match(expected):
+                if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected):
                     raise MmdbError("manifest hash invalid")
                 if path.stat().st_size > MAX_MMDB_BYTES:
                     raise MmdbError("database file too large")
@@ -451,7 +479,7 @@ class GeoipStore:
         country_block = country.get("country") if isinstance(country, dict) else None
         if isinstance(country_block, dict):
             code = country_block.get("iso_code")
-            if isinstance(code, str) and COUNTRY_RE.match(code):
+            if isinstance(code, str) and COUNTRY_RE.fullmatch(code):
                 labels["src_country"] = code
         if isinstance(asn, dict):
             number = asn.get("autonomous_system_number")
@@ -476,7 +504,7 @@ class GeoipStore:
             and origin[0] in ("https", "http")
             and not parsed.username
             and not parsed.password
-            and bool(SIGNED_PATH_RE.match(parsed.path))
+            and bool(SIGNED_PATH_RE.fullmatch(parsed.path))
         )
 
     @staticmethod
@@ -493,13 +521,13 @@ class GeoipStore:
             return None
         return (scheme, (parsed.hostname or "").lower(), port)
 
-    def note_offer(self, offer: Any) -> bool:
+    def note_offer(self, offer: Any, started_at: float | None = None) -> bool:
         """Remember a valid, newer release offered in an ingest response."""
         try:
             if not isinstance(offer, dict) or offer.get("source") != SOURCE:
                 raise ValueError("unexpected source")
             version = offer.get("version")
-            if not isinstance(version, str) or not VERSION_RE.match(version):
+            if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
                 raise ValueError("bad version")
             files = offer.get("files")
             if not isinstance(files, dict) or set(files) != {"country", "asn"}:
@@ -513,7 +541,7 @@ class GeoipStore:
                 if f"/{version}/{kind}.mmdb.gz" not in urllib.parse.urlparse(f["url"]).path:
                     raise ValueError("url does not match the release")
                 for key in ("gz_sha256", "mmdb_sha256"):
-                    if not isinstance(f.get(key), str) or not SHA256_RE.match(f[key]):
+                    if not isinstance(f.get(key), str) or not SHA256_RE.fullmatch(f[key]):
                         raise ValueError("bad hash")
                 size = f.get("gz_bytes")
                 if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= MAX_GZ_BYTES:
@@ -525,15 +553,17 @@ class GeoipStore:
         if self.version is not None and version <= self.version:
             return False
         self._offer = offer
-        self._offer_at = time.monotonic()
+        # Age counts from before the ingest request was sent: ingest signed the
+        # URLs after that, so this never underestimates how old they are.
+        self._offer_at = started_at if started_at is not None else time.monotonic()
         return True
 
-    def _download(self, url: str, size: int) -> bytes:
+    def _download(self, url: str, size: int, deadline: float) -> bytes:
         req = urllib.request.Request(url, method="GET")
         with self._opener.open(req, timeout=DOWNLOAD_TIMEOUT_SECONDS) as resp:
             if resp.status != 200:
                 raise OSError(f"HTTP {resp.status}")
-            data = resp.read(size + 1)
+            data = read_bounded(resp, size + 1, deadline, DOWNLOAD_CHUNK_BYTES)
         if len(data) != size:
             raise ValueError("size does not match the offer")
         return data
@@ -563,6 +593,7 @@ class GeoipStore:
         self._offer = None
         if mono - self._offer_at > OFFER_MAX_AGE_SECONDS:
             return False  # URLs about to expire; the next batch brings fresh ones
+        deadline = mono + UPDATE_DEADLINE_SECONDS
         try:
             staged: dict[str, tuple[bytes, MmdbReader]] = {}
             for kind in ("country", "asn"):
@@ -571,7 +602,7 @@ class GeoipStore:
                 # checks take time, and each start must stay inside the margin.
                 if time.monotonic() - self._offer_at > OFFER_MAX_AGE_SECONDS:
                     return False  # the next batch brings fresh URLs
-                gz_bytes = self._download(f["url"], f["gz_bytes"])
+                gz_bytes = self._download(f["url"], f["gz_bytes"], deadline)
                 if hashlib.sha256(gz_bytes).hexdigest() != f["gz_sha256"]:
                     raise ValueError(f"{kind} download hash mismatch")
                 mmdb = self._gunzip(gz_bytes)
@@ -620,16 +651,12 @@ class GeoipStore:
 
         for kind, (data, _reader) in staged.items():
             write_atomically(self._file_name(kind, version), data)
+        # The new pair must be durable before the manifest names it; otherwise
+        # stop here, and the old manifest keeps naming the old pair.
+        if not self._sync_directory():
+            raise OSError("directory sync failed before the manifest switch")
         write_atomically("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8"))
-        try:
-            dir_fd = os.open(self.directory, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-            synced = True
-        except OSError:
-            synced = False
+        synced = self._sync_directory()
         self._swap(version, staged["country"][1], staged["asn"][1])
         if not synced:
             # The manifest rename may not be durable yet: after a crash it
@@ -644,6 +671,17 @@ class GeoipStore:
                     old.unlink()
                 except OSError:
                     pass
+
+    def _sync_directory(self) -> bool:
+        try:
+            dir_fd = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            return False
+        return True
 
     def status(self) -> dict[str, Any]:
         return {"version": self.version}
