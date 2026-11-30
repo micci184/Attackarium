@@ -4,6 +4,8 @@
 //   {"job": "cve-matching"}  hourly: persist detections, candidate CVE matches,
 //                            and NVD records
 //   {"job": "threat-intel"}  daily: KEV / EPSS sync
+//   {"job": "geoip-refresh"} daily check: store a newer DB-IP Lite release
+//                            for the shipper (#113); downloads monthly
 // Same shared Bearer secret as ops-alerts. Runtime-neutral (unit-tested under
 // Node); index.ts wires Deno.env and Deno.serve. Responses carry counts only.
 
@@ -18,8 +20,10 @@ import {
 import { SupabaseCveMatchRepository } from "../_shared/cve-matching/supabase-repo.ts";
 import { createResilientFeedClient, syncThreatIntel } from "../_shared/threat-intel/core.ts";
 import { SupabaseThreatIntelRepository } from "../_shared/threat-intel/supabase-repo.ts";
+import { syncGeoip } from "../_shared/geoip/refresh.ts";
+import { SupabaseGeoipRepository } from "../_shared/geoip/supabase-repo.ts";
 
-export const JOBS = ["cve-matching", "threat-intel"] as const;
+export const JOBS = ["cve-matching", "threat-intel", "geoip-refresh"] as const;
 export type JobName = (typeof JOBS)[number];
 
 export interface JobsEnv {
@@ -73,6 +77,20 @@ export const runJob: JobRunner = async (job, env) => {
       nvdDeferred: result.nvdDeferred,
       capped: result.capped ? 1 : 0,
     };
+  }
+  if (job === "geoip-refresh") {
+    const result = await syncGeoip({
+      fetchImpl: fetch,
+      repository: new SupabaseGeoipRepository(env.supabaseUrl, env.serviceRoleKey, fetch),
+      now: new Date(),
+      deadlineMs,
+    });
+    const counts: Record<string, number | string> = {
+      status: result.status,
+      version: result.version,
+      pruned: result.pruned,
+    };
+    return counts;
   }
   const result = await syncThreatIntel({
     client: createResilientFeedClient(fetch, { deadlineMs }),

@@ -984,3 +984,225 @@ describe("ingest sensor_status.host_health (spool and OpenCanary liveness, #32)"
     assert.equal(repo.events.size, 1);
   });
 });
+
+describe("ingest source enrichment and database updates (#113)", () => {
+  const RELEASE = {
+    version: "2026-11",
+    country: {
+      object: "dbip-lite/2026-11/country.mmdb.gz",
+      gzSha256: "a".repeat(64),
+      mmdbSha256: "b".repeat(64),
+      gzBytes: 4_205_904,
+      buildEpoch: 1_793_501_259,
+    },
+    asn: {
+      object: "dbip-lite/2026-11/asn.mmdb.gz",
+      gzSha256: "c".repeat(64),
+      mmdbSha256: "d".repeat(64),
+      gzBytes: 5_237_630,
+      buildEpoch: 1_793_501_563,
+    },
+  };
+
+  class GeoipRepo extends InMemoryIngestRepo {
+    geoipReports: Array<{ sensorId: string; receivedAtIso: string; version: string | null }> = [];
+    release: typeof RELEASE | null = RELEASE;
+    signed: Array<{ object: string; ttl: number }> = [];
+    failRelease = false;
+    failSign = false;
+    failGeoipReport = false;
+    async recordSensorGeoip(params: { sensorId: string; receivedAtIso: string; version: string | null }) {
+      if (this.failGeoipReport) throw new Error("Simulated geoip report failure");
+      this.geoipReports.push(params);
+    }
+    async latestGeoipRelease() {
+      if (this.failRelease) throw new Error("Simulated release read failure");
+      return this.release;
+    }
+    async signGeoipObject(object: string, ttl: number) {
+      if (this.failSign) throw new Error("sign failed https://secret.example/?token=abc");
+      this.signed.push({ object, ttl });
+      return `https://project.supabase.co/storage/v1/object/sign/geoip/${object}?token=t`;
+    }
+  }
+
+  function event(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    const base = generateSyntheticBatch(BASE_NOW_MS, 1)[0] as unknown as Record<string, unknown>;
+    return { ...base, src_ip: "203.0.113.7", ...overrides };
+  }
+
+  async function send(
+    repo: InMemoryIngestRepo,
+    body: Record<string, unknown>,
+    requestId = "req-geoip-0001",
+  ): Promise<Response> {
+    const req = await makeSignedRequest({ body: JSON.stringify(body), requestId });
+    return handleIngestRequest(req, makeConfig(), repo, BASE_NOW_MS);
+  }
+
+  it("stores sensor-derived country, ASN, organization, provenance, and a network type", async () => {
+    const repo = new GeoipRepo();
+    const ev = event({
+      src_country: "US",
+      src_asn: "AS16509",
+      src_as_org: "  Amazon.com,\u0007 Inc.\n ",
+      enrichment: { source: "dbip-lite", db_version: "2026-11" },
+    });
+    const res = await send(repo, { events: [ev] });
+    assert.equal(res.status, 200);
+    const stored = repo.events.get(String(ev.id).toLowerCase());
+    assert.ok(stored);
+    assert.equal(stored.src_country, "US");
+    assert.equal(stored.src_asn, "AS16509");
+    assert.equal(stored.src_as_org, "Amazon.com, Inc.");
+    assert.equal(stored.src_network_type, "cloud");
+    assert.equal(stored.network_type_version, "asn-v1");
+    assert.equal(stored.enrichment_source, "dbip-lite");
+    assert.equal(stored.enrichment_db_version, "2026-11");
+    assert.equal(stored.src_ip, undefined, "plaintext address must still be dropped");
+    assert.match(String(stored.src_ip_hash), /^[0-9a-f]{64}$/);
+  });
+
+  it("labels hosting and unlisted networks, normalizes the ASN, and bounds the organization", async () => {
+    const repo = new GeoipRepo();
+    const hosting = event({ src_asn: "AS0014061" });
+    const other = event({
+      id: "6f1c2d3e-4b5a-4c6d-8e7f-8091a2b3c4d5",
+      src_asn: "AS4134",
+      src_as_org: "x".repeat(300),
+      enrichment: { source: "dbip-lite", db_version: "2026-10" },
+    });
+    assert.equal((await send(repo, { events: [hosting, other] })).status, 200);
+    const h = repo.events.get(String(hosting.id).toLowerCase());
+    const o = repo.events.get("6f1c2d3e-4b5a-4c6d-8e7f-8091a2b3c4d5");
+    assert.equal(h?.src_asn, "AS14061");
+    assert.equal(h?.src_network_type, "hosting");
+    assert.equal(h?.enrichment_source, null);
+    assert.equal(o?.src_network_type, "unclassified");
+    assert.equal(o?.src_as_org?.length, 128);
+  });
+
+  it("removes C1 control characters from the organization (the column check rejects them)", async () => {
+    const repo = new GeoipRepo();
+    const ev = event({
+      src_asn: "AS64500",
+      src_as_org: "Example\u0085 \u009fLLC\u0080",
+      enrichment: { source: "dbip-lite", db_version: "2026-11" },
+    });
+    assert.equal((await send(repo, { events: [ev] })).status, 200);
+    assert.equal(repo.events.get(String(ev.id).toLowerCase())?.src_as_org, "Example LLC");
+  });
+
+  it("leaves every enrichment field empty when the sensor sends none", async () => {
+    const repo = new GeoipRepo();
+    const ev = event();
+    delete ev.src_country;
+    delete ev.src_asn;
+    assert.equal((await send(repo, { events: [ev] })).status, 200);
+    const stored = repo.events.get(String(ev.id).toLowerCase());
+    assert.equal(stored?.src_asn, null);
+    assert.equal(stored?.src_network_type, null);
+    assert.equal(stored?.network_type_version, null);
+    assert.equal(stored?.src_as_org, null);
+  });
+
+  it("rejects malformed enrichment fields", async () => {
+    const bad: Array<Record<string, unknown>> = [
+      { src_asn: "15169" },
+      { src_asn: "AS0" },
+      { src_asn: "AS99999999999" },
+      { src_asn: 15169 },
+      { src_as_org: "Google LLC" },
+      { src_as_org: 7, enrichment: { source: "dbip-lite", db_version: "2026-11" } },
+      { src_as_org: "y".repeat(513), enrichment: { source: "dbip-lite", db_version: "2026-11" } },
+      { enrichment: "dbip-lite" },
+      { enrichment: { source: "maxmind", db_version: "2026-11" } },
+      { enrichment: { source: "dbip-lite", db_version: "2026-13" } },
+      { enrichment: { source: "dbip-lite", db_version: "2026-11", url: "https://x" } },
+      { src_country: "us" },
+    ];
+    for (const [index, overrides] of bad.entries()) {
+      const repo = new GeoipRepo();
+      const res = await send(repo, { events: [event(overrides)] }, `req-geoip-bad-${index}`);
+      assert.equal(res.status, 400, JSON.stringify(overrides));
+      assert.equal(repo.events.size, 0);
+    }
+  });
+
+  it("records the reported version and offers a newer release with short-lived URLs", async () => {
+    const repo = new GeoipRepo();
+    const res = await send(repo, { events: [], sensor_status: { geoip: { version: "2026-10" } } });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, any>;
+    assert.deepEqual(repo.geoipReports, [
+      { sensorId: "sensor-dev-01", receivedAtIso: new Date(BASE_NOW_MS).toISOString(), version: "2026-10" },
+    ]);
+    assert.equal(body.geoip_update.version, "2026-11");
+    assert.equal(body.geoip_update.source, "dbip-lite");
+    assert.equal(body.geoip_update.files.country.gz_sha256, "a".repeat(64));
+    assert.equal(body.geoip_update.files.asn.mmdb_sha256, "d".repeat(64));
+    assert.equal(body.geoip_update.files.asn.gz_bytes, 5_237_630);
+    assert.match(body.geoip_update.files.country.url, /^https:\/\/project\.supabase\.co\/storage\/v1\/object\/sign\/geoip\//);
+    assert.deepEqual(repo.signed.map((s) => s.ttl), [600, 600]);
+  });
+
+  it("offers a release to a shipper with no database, and nothing when it is current", async () => {
+    const none = new GeoipRepo();
+    const first = (await (await send(none, { events: [], sensor_status: { geoip: { version: null } } })).json()) as Record<string, any>;
+    assert.equal(first.geoip_update.version, "2026-11");
+    assert.deepEqual(none.geoipReports.map((r) => r.version), [null]);
+
+    for (const version of ["2026-11", "2026-12"]) {
+      const repo = new GeoipRepo();
+      const body = (await (await send(repo, { events: [], sensor_status: { geoip: { version } } })).json()) as Record<string, unknown>;
+      assert.equal(body.geoip_update, undefined, version);
+      assert.equal(repo.signed.length, 0);
+    }
+  });
+
+  it("never offers to shippers that do not report a version (older shippers)", async () => {
+    const repo = new GeoipRepo();
+    const body = (await (await send(repo, { events: [event()] })).json()) as Record<string, unknown>;
+    assert.equal(body.geoip_update, undefined);
+    assert.equal(repo.geoipReports.length, 0);
+    assert.equal(repo.signed.length, 0);
+  });
+
+  it("keeps the batch when the report, the release read, or signing fails, and logs no URL", async () => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.map(String).join(" "));
+    try {
+      for (const fail of ["failRelease", "failSign", "failGeoipReport"] as const) {
+        const repo = new GeoipRepo();
+        repo[fail] = true;
+        const ev = event();
+        const res = await send(repo, { events: [ev], sensor_status: { geoip: { version: null } } }, `req-${fail}-01`);
+        assert.equal(res.status, 200, fail);
+        const body = (await res.json()) as Record<string, unknown>;
+        assert.equal(repo.events.size, 1, fail);
+        if (fail !== "failGeoipReport") assert.equal(body.geoip_update, undefined, fail);
+      }
+    } finally {
+      console.error = original;
+    }
+    assert.ok(errors.length >= 3);
+    for (const line of errors) assert.doesNotMatch(line, /token|https?:/, line);
+  });
+
+  it("rejects malformed geoip status", async () => {
+    const bad: unknown[] = [
+      "2026-11",
+      { version: "2026-1" },
+      { version: 202611 },
+      { version: "2026-11", url: "https://x" },
+      {},
+    ];
+    for (const [index, geoip] of bad.entries()) {
+      const repo = new GeoipRepo();
+      const res = await send(repo, { events: [], sensor_status: { geoip } }, `req-geoip-status-${index}`);
+      assert.equal(res.status, 400, JSON.stringify(geoip));
+      assert.equal(repo.geoipReports.length, 0);
+    }
+  });
+});

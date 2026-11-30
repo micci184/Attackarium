@@ -98,7 +98,7 @@ direct `anon` REST read get the same data:
 | Second-precision timing | Public event, detection, and match times are truncated to the UTC hour; `last_event_at` / `last_error_at` are not published; heartbeat floored to 5 minutes; outage intervals widened to 15 minutes (still distinguishes "0 events" from a gap) |
 | Watching the current hour fill up | Events, detections, matches, and hourly buckets are published about one hour after their hour closes; pattern rows (counts, first/last seen) and path source counts are built only from observations that are already publishable |
 | Flooding a marker into top lists | Top paths are ranked by distinct sources, then events |
-| Per-event country / ASN | Not published per event (tracking risk); aggregates only, see #113 |
+| Per-event country / ASN / AS organization / network type | Not published per event (tracking risk); stored privately since ADR-029 and published only as thresholded aggregates (#113 Phase A5), never by address or per source |
 
 **Accepted residual risks:** an actor with at least k source IPs (cloud VMs,
 proxies, botnets) can still plant a path slowly; a large distinctive burst can

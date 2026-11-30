@@ -2,6 +2,7 @@
 // Rejects unknown fields, oversize batches, and malformed timestamps/ports.
 
 import { redactHttpPath, sanitizeMetadata, stripControlChars } from "./redaction.ts";
+import { classifyNetwork, NETWORK_TYPE_VERSION, type NetworkType } from "../_shared/geoip/network-type.ts";
 
 export const ALLOWED_PROTOCOLS = new Set([
   "ssh",
@@ -25,7 +26,21 @@ export type AllowedProtocol =
   | "other";
 
 const ALLOWED_TOP_LEVEL_KEYS = new Set(["events", "sensor_status"]);
-const ALLOWED_SENSOR_STATUS_KEYS = new Set(["patch_last_success_at", "http_collector", "host_health"]);
+const ALLOWED_SENSOR_STATUS_KEYS = new Set([
+  "patch_last_success_at",
+  "http_collector",
+  "host_health",
+  "geoip",
+]);
+const ALLOWED_GEOIP_STATUS_KEYS = new Set(["version"]);
+const ALLOWED_ENRICHMENT_KEYS = new Set(["source", "db_version"]);
+const ENRICHMENT_SOURCES = new Set(["dbip-lite"]);
+/** Monthly database release, e.g. 2026-11. */
+export const GEOIP_VERSION_REGEX = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
+const ASN_REGEX = /^AS([0-9]{1,10})$/;
+const MAX_ASN = 4_294_967_295;
+const MAX_AS_ORG_INPUT = 512;
+const MAX_AS_ORG_CHARS = 128;
 const ALLOWED_HOST_HEALTH_KEYS = new Set([
   "spool_utilization",
   "opencanary_last_start_at",
@@ -64,6 +79,11 @@ export interface SensorStatusReport {
    * with no listener. null = not reported (older shippers).
    */
   hostHealth: HostHealthReport | null;
+  /**
+   * Enrichment database the shipper has loaded (#113). undefined = not
+   * reported (older shippers: no update offer); null = none loaded yet.
+   */
+  geoipVersion?: string | null;
 }
 
 export interface HostHealthReport {
@@ -182,6 +202,23 @@ export function validateSensorStatus(
     result.hostHealth = parsed.value;
   }
 
+  if ("geoip" in raw) {
+    const geoip = raw.geoip;
+    if (!isPlainObject(geoip)) {
+      return { ok: false, error: "sensor_status.geoip must be an object" };
+    }
+    for (const key of Object.keys(geoip)) {
+      if (!ALLOWED_GEOIP_STATUS_KEYS.has(key)) {
+        return { ok: false, error: `sensor_status.geoip contains unexpected field: ${key}` };
+      }
+    }
+    const version = geoip.version;
+    if (version !== null && (typeof version !== "string" || !GEOIP_VERSION_REGEX.test(version))) {
+      return { ok: false, error: "sensor_status.geoip.version must be YYYY-MM or null" };
+    }
+    result.geoipVersion = version;
+  }
+
   return { ok: true, value: result };
 }
 
@@ -266,6 +303,8 @@ const ALLOWED_EVENT_KEYS = new Set([
   "src_ip",
   "src_country",
   "src_asn",
+  "src_as_org",
+  "enrichment",
   "http_method",
   "http_path",
   "fingerprint",
@@ -295,6 +334,13 @@ export interface NormalizedAttackEvent {
   src_ip_hash: string | null;
   src_country: string | null;
   src_asn: string | null;
+  /** AS organization from the enrichment database (third-party text, sanitized). */
+  src_as_org: string | null;
+  /** Derived at ingest from src_asn (network-type.ts). */
+  src_network_type: NetworkType | null;
+  network_type_version: string | null;
+  enrichment_source: string | null;
+  enrichment_db_version: string | null;
   http_method: string | null;
   http_path_redacted: string | null;
   fingerprint: string | null;
@@ -509,11 +555,56 @@ export function validateBatchPayload(
     }
 
     let srcAsn: string | null = null;
+    let networkType: NetworkType | null = null;
     if (raw.src_asn !== undefined && raw.src_asn !== null) {
-      if (typeof raw.src_asn !== "string" || raw.src_asn.length > 32) {
-        return { ok: false, error: `events[${i}].src_asn must be a string <= 32 chars` };
+      const match = typeof raw.src_asn === "string" ? ASN_REGEX.exec(raw.src_asn) : null;
+      const asnNumber = match ? Number(match[1]) : Number.NaN;
+      if (!match || !Number.isSafeInteger(asnNumber) || asnNumber < 1 || asnNumber > MAX_ASN) {
+        return { ok: false, error: `events[${i}].src_asn must look like AS<number>` };
       }
-      srcAsn = stripControlChars(raw.src_asn).trim() || null;
+      srcAsn = `AS${asnNumber}`;
+      networkType = classifyNetwork(asnNumber);
+    }
+
+    let srcAsOrg: string | null = null;
+    if (raw.src_as_org !== undefined && raw.src_as_org !== null) {
+      if (typeof raw.src_as_org !== "string" || raw.src_as_org.length > MAX_AS_ORG_INPUT) {
+        return { ok: false, error: `events[${i}].src_as_org must be a string <= ${MAX_AS_ORG_INPUT} chars` };
+      }
+      // Third-party text: no C0 or C1 control characters (the column check
+      // rejects both), single spaces, bounded length.
+      const cleaned = Array.from(
+        stripControlChars(raw.src_as_org).replace(/[\u0080-\u009f]/g, "").replace(/\s+/g, " ").trim(),
+      )
+        .slice(0, MAX_AS_ORG_CHARS)
+        .join("")
+        .trim();
+      srcAsOrg = cleaned || null;
+    }
+
+    let enrichmentSource: string | null = null;
+    let enrichmentDbVersion: string | null = null;
+    if (raw.enrichment !== undefined && raw.enrichment !== null) {
+      const enrichment = raw.enrichment;
+      if (!isPlainObject(enrichment)) {
+        return { ok: false, error: `events[${i}].enrichment must be an object` };
+      }
+      for (const key of Object.keys(enrichment)) {
+        if (!ALLOWED_ENRICHMENT_KEYS.has(key)) {
+          return { ok: false, error: `events[${i}].enrichment contains unexpected field: ${key}` };
+        }
+      }
+      if (typeof enrichment.source !== "string" || !ENRICHMENT_SOURCES.has(enrichment.source)) {
+        return { ok: false, error: `events[${i}].enrichment.source is not a known database` };
+      }
+      if (typeof enrichment.db_version !== "string" || !GEOIP_VERSION_REGEX.test(enrichment.db_version)) {
+        return { ok: false, error: `events[${i}].enrichment.db_version must be YYYY-MM` };
+      }
+      enrichmentSource = enrichment.source;
+      enrichmentDbVersion = enrichment.db_version;
+    }
+    if (srcAsOrg !== null && enrichmentSource === null) {
+      return { ok: false, error: `events[${i}].src_as_org requires enrichment provenance` };
     }
 
     let httpMethod: string | null = null;
@@ -560,6 +651,11 @@ export function validateBatchPayload(
       src_ip_hash: null,
       src_country: srcCountry,
       src_asn: srcAsn,
+      src_as_org: srcAsOrg,
+      src_network_type: networkType,
+      network_type_version: networkType ? NETWORK_TYPE_VERSION : null,
+      enrichment_source: enrichmentSource,
+      enrichment_db_version: enrichmentDbVersion,
       http_method: httpMethod,
       http_path_redacted: httpPathRedacted,
       fingerprint,

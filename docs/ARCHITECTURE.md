@@ -79,6 +79,14 @@ URLs, follow redirects, or pass payloads to a shell.
    start, its starts in 24 hours and failed modules, and expected TCP ports
    with no listener. It is recorded best effort (`record_sensor_host_health`,
    operator-only columns, never in public views) and drives the Slack alerts.
+   Source context (#113, ADR-029): before an event leaves the sensor, the
+   shipper adds country, ASN, and AS organization from a local DB-IP Lite
+   database and its release (`enrichment`). Ingest validates them, adds a
+   coarse network type from a versioned ASN list, and still hashes and drops
+   the address. `sensor_status.geoip` reports the loaded release; when the
+   daily `geoip-refresh` job has stored a newer one, the 200 response carries
+   `geoip_update` with 10-minute signed URLs on the project host and the
+   expected SHA-256 values, so the sensor updates without new egress.
 5. Background jobs roll up hourly/daily aggregates, record observed patterns and
    sensor coverage gaps, enforce configurable retention on detailed records, and
    (Phase 2) enrich events with deterministic rules and CVE/KEV/EPSS context.

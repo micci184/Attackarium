@@ -619,6 +619,24 @@ job on demand with `select public.observation_jobs_dispatch('cve-matching');`
 response body has counts only. The GitHub workflows of the same names remain as
 manual fallbacks (idempotent).
 
+`geoip-refresh` (daily 08:45 UTC, #113, ADR-029) checks whether a newer DB-IP
+Lite month exists. Only then does it download the country and ASN databases,
+validate them, store the `.mmdb.gz` files in the private `geoip` bucket, and
+add a `geoip_releases` row (newest 3 kept). `status` in the response is
+`up_to_date`, `stored`, or `not_published`. A failed download or validation
+publishes nothing (the row is written only after both files are stored), and
+the next day retries. A failure after that point (for example while pruning
+old releases) still returns `run_failed`, but the new release may already be
+published: check `geoip_releases` and the bucket before assuming nothing
+changed. A failed prune is retried by the next run. Ingest then offers the release to the shipper through
+10-minute signed URLs, and `sensors.geoip_version` shows what the shipper
+loaded. Setup: apply `20261129000001_source_enrichment.sql` (bucket, table,
+schedule), deploy `ingest` and `observation-jobs`, then run
+`select public.observation_jobs_dispatch('geoip-refresh');` once so a release
+exists before the shipper update. Rollout order: migration, `ingest`,
+`observation-jobs` (first release), then the shipper. An older ingest rejects
+the new event and status fields, so never update the shipper first.
+
 ### Conditions to check
 
 Check these five operational conditions regularly (no mandatory third-party
