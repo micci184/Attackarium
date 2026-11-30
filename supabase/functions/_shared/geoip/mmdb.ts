@@ -296,6 +296,9 @@ export class MmdbReader {
     if (nodeCount < 1 || dataStart > marker) {
       throw new MmdbError("search tree does not fit in the file");
     }
+    for (let i = this.searchTreeSize; i < dataStart; i += 1) {
+      if (buf[i] !== 0) throw new MmdbError("data section separator is not zero");
+    }
     this.dataDecoder = new Decoder(buf, dataStart, marker);
   }
 
