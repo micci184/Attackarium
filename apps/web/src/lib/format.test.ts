@@ -132,4 +132,12 @@ describe("formatLocalHourRange", () => {
       assert.equal(formatLocalHourRange("2026-11-01T15:00:00Z", "short", "EST"), "11-01 10:00–11:00 EST");
     });
   });
+
+  it("labels the hour with the zone name in effect then, not the current one", () => {
+    inZone("America/New_York", () => {
+      // The caller's label was taken "now" (EDT); the hour after the change is EST.
+      assert.equal(formatLocalHourRange("2026-11-01T06:00:00Z", "short", "EDT"), "11-01 01:00–02:00 EST");
+      assert.equal(formatLocalHourRange("2026-07-01T16:00:00Z", "short", "EST"), "07-01 12:00–13:00 EDT");
+    });
+  });
 });
