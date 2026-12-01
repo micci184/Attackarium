@@ -57,6 +57,79 @@ export function formatUtcShort(isoString: string | null | undefined): string {
   return `${date.toISOString().slice(5, 16).replace("T", " ")} UTC`;
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Start of the UTC hour containing the timestamp, or null when invalid. Public
+ * observation times are already truncated to the hour (#88); flooring again
+ * keeps the range honest for unrounded inputs (mock data).
+ */
+export function utcHourStart(isoString: string | null | undefined): Date | null {
+  if (!isoString) return null;
+  const date = parseTimestamp(isoString);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Date(Math.floor(date.getTime() / HOUR_MS) * HOUR_MS);
+}
+
+/**
+ * The UTC hour an observation fell in, shown as a range so an hour-rounded
+ * time is not read as an exact one: "2026-11-30 19:00–20:00 UTC", or
+ * "11-30 19:00–20:00 UTC" for the short variant. The end is exclusive.
+ */
+export function formatUtcHourRange(
+  isoString: string | null | undefined,
+  variant: "datetime" | "short" = "datetime",
+): string {
+  const start = utcHourStart(isoString);
+  if (!start) return "—";
+  const end = new Date(start.getTime() + HOUR_MS);
+  const startText = start.toISOString().slice(variant === "short" ? 5 : 0, 16).replace("T", " ");
+  return `${startText}–${end.toISOString().slice(11, 16)} UTC`;
+}
+
+/**
+ * Short local zone name in effect at `date` ("EST", "EDT", "GMT+9"), or
+ * `fallback`. Taken from the displayed instant, not from "now", so a time on
+ * the other side of a daylight-saving change gets its own label.
+ */
+export function localZoneLabelAt(date: Date, fallback: string): string {
+  try {
+    const name = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+      .formatToParts(date)
+      .find((part) => part.type === "timeZoneName")
+      ?.value.trim();
+    return name || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Local-time version of formatUtcHourRange. The hour is the UTC hour, so in a
+ * zone with a half-hour offset the range reads e.g. 00:30–01:30. When the two
+ * ends have different offsets (a daylight-saving change inside the hour, where
+ * a backward change would read 01:00–01:00), one zone label cannot describe
+ * both, so the UTC range is shown instead. Otherwise the zone label is the one
+ * in effect during that hour (`fallbackLabel` only if it cannot be read).
+ */
+export function formatLocalHourRange(
+  isoString: string | null | undefined,
+  variant: "datetime" | "short",
+  fallbackLabel: string,
+): string {
+  const start = utcHourStart(isoString);
+  if (!start) return "—";
+  const end = new Date(start.getTime() + HOUR_MS);
+  if (start.getTimezoneOffset() !== end.getTimezoneOffset()) {
+    return formatUtcHourRange(isoString, variant);
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
+  const date = variant === "short" ? day : `${start.getFullYear()}-${day}`;
+  const time = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date} ${time(start)}–${time(end)} ${localZoneLabelAt(start, fallbackLabel)}`;
+}
+
 export function formatJstDateTime(isoString: string | null | undefined): string {
   if (!isoString) return "—";
   const date = parseTimestamp(isoString);

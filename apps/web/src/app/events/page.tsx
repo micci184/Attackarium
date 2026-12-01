@@ -185,7 +185,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
                 <th className="px-4 py-2.5 font-medium">
-                  Observed (<TimezoneLabel />)
+                  Observed hour (<TimezoneLabel />)
                 </th>
                 <th className="px-3 py-2.5 font-medium">Protocol</th>
                 <th className="px-3 py-2.5 font-medium">Event</th>
@@ -213,7 +213,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
                   return (
                     <tr key={ev.id} className="transition-colors hover:bg-slate-50/80">
                       <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-600">
-                        <FormattedTime iso={ev.observed_at} />
+                        <FormattedTime iso={ev.observed_at} precision="hour" />
                       </td>
                       <td className="px-3 py-2.5">
                         <ProtocolBadge protocol={ev.protocol} />

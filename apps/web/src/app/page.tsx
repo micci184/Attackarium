@@ -339,7 +339,7 @@ export default async function ActivityPage() {
       <Panel>
         <PanelHeader
           title="Recent Observations"
-          subtitle="Latest sanitized probes (source IPs and query values excluded)"
+          subtitle="Latest sanitized probes (source IPs and query values excluded; times rounded to the hour)"
           action={
             <Link
               href="/events"
@@ -355,7 +355,7 @@ export default async function ActivityPage() {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
                 <th className="px-4 py-2.5 font-medium">
-                  Observed (<TimezoneLabel />)
+                  Observed hour (<TimezoneLabel />)
                 </th>
                 <th className="px-3 py-2.5 font-medium">Protocol</th>
                 <th className="px-3 py-2.5 font-medium">Port</th>
@@ -380,7 +380,7 @@ export default async function ActivityPage() {
                 data.recentEvents.map((ev) => (
                   <tr key={ev.id} className="transition-colors hover:bg-slate-50/80">
                     <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-600">
-                      <FormattedTime iso={ev.observed_at} variant="short" />
+                      <FormattedTime iso={ev.observed_at} variant="short" precision="hour" />
                     </td>
                     <td className="px-3 py-2.5">
                       <ProtocolBadge protocol={ev.protocol} />

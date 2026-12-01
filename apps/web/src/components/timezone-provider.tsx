@@ -8,7 +8,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { formatUtcDateTime, formatUtcShort, parseTimestamp } from "@/lib/format";
+import {
+  formatLocalHourRange,
+  formatUtcDateTime,
+  formatUtcHourRange,
+  formatUtcShort,
+  parseTimestamp,
+} from "@/lib/format";
 
 export type TimezoneMode = "utc" | "local";
 
@@ -192,10 +198,16 @@ export function TimezoneLabel() {
 export function FormattedTime({
   iso,
   variant = "datetime",
+  precision = "exact",
   fallback = "—",
 }: {
   iso: string | null | undefined;
   variant?: "datetime" | "short";
+  /**
+   * "hour" for public times truncated to the UTC hour (#88): shown as the
+   * hour range they fell in, so they are not read as exact times.
+   */
+  precision?: "exact" | "hour";
   fallback?: string;
 }) {
   const { mode, localTzLabel } = useTimezone();
@@ -205,18 +217,26 @@ export function FormattedTime({
   }
 
   const formatted =
-    mode === "local"
-      ? formatLocalDateTime(iso, variant, localTzLabel)
-      : variant === "short"
-        ? formatUtcShort(iso)
-        : formatUtcDateTime(iso);
+    precision === "hour"
+      ? mode === "local"
+        ? formatLocalHourRange(iso, variant, localTzLabel)
+        : formatUtcHourRange(iso, variant)
+      : mode === "local"
+        ? formatLocalDateTime(iso, variant, localTzLabel)
+        : variant === "short"
+          ? formatUtcShort(iso)
+          : formatUtcDateTime(iso);
 
   if (formatted === "—") {
     return <span>{fallback}</span>;
   }
 
   return (
-    <time dateTime={iso} suppressHydrationWarning>
+    <time
+      dateTime={iso}
+      title={precision === "hour" ? "Rounded to the hour; the exact time is not published" : undefined}
+      suppressHydrationWarning
+    >
       {formatted}
     </time>
   );
