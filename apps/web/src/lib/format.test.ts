@@ -6,6 +6,7 @@ import {
   formatUtcDateTime,
   formatUtcShort,
   formatUtcHourRange,
+  formatLocalHourRange,
   matchStrengthRank,
   normalizeTimestamp,
   parseCveId,
@@ -96,5 +97,39 @@ describe("formatUtcHourRange", () => {
   it("falls back for missing or invalid input", () => {
     assert.equal(formatUtcHourRange(null), "—");
     assert.equal(formatUtcHourRange("not a date"), "—");
+  });
+});
+
+describe("formatLocalHourRange", () => {
+  function inZone<T>(tz: string, fn: () => T): T {
+    const prev = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (prev === undefined) delete process.env.TZ;
+      else process.env.TZ = prev;
+    }
+  }
+
+  it("shows the UTC hour in local time, including half-hour offsets", () => {
+    inZone("Asia/Tokyo", () => {
+      assert.equal(formatLocalHourRange("2026-11-30T19:00:00Z", "short", "GMT+9"), "12-01 04:00–05:00 GMT+9");
+    });
+    inZone("Asia/Kolkata", () => {
+      assert.equal(
+        formatLocalHourRange("2026-11-30T19:00:00Z", "datetime", "GMT+5:30"),
+        "2026-12-01 00:30–01:30 GMT+5:30",
+      );
+    });
+  });
+
+  it("falls back to UTC when a daylight-saving change splits the hour", () => {
+    inZone("America/New_York", () => {
+      // 2026-11-01 05:00Z is 01:00 EDT; 06:00Z is 01:00 EST (clocks went back).
+      assert.equal(formatLocalHourRange("2026-11-01T05:00:00Z", "short", "EST"), "11-01 05:00–06:00 UTC");
+      // An ordinary hour on the same day stays local.
+      assert.equal(formatLocalHourRange("2026-11-01T15:00:00Z", "short", "EST"), "11-01 10:00–11:00 EST");
+    });
   });
 });

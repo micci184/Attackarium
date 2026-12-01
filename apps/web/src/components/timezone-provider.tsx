@@ -9,11 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  formatLocalHourRange,
   formatUtcDateTime,
   formatUtcHourRange,
   formatUtcShort,
   parseTimestamp,
-  utcHourStart,
 } from "@/lib/format";
 
 export type TimezoneMode = "utc" | "local";
@@ -109,25 +109,6 @@ function formatLocalDateTime(
     return `${month}-${day} ${hour}:${minute} ${tzLabel}`;
   }
   return `${year}-${month}-${day} ${hour}:${minute}:${second} ${tzLabel}`;
-}
-
-/**
- * Local-time version of formatUtcHourRange. The hour is the UTC hour, so in a
- * zone with a half-hour offset the range reads e.g. 00:30–01:30.
- */
-function formatLocalHourRange(
-  isoString: string,
-  variant: "datetime" | "short",
-  tzLabel: string,
-): string {
-  const start = utcHourStart(isoString);
-  if (!start) return "—";
-  const end = new Date(start.getTime() + 60 * 60 * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const day = `${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
-  const date = variant === "short" ? day : `${start.getFullYear()}-${day}`;
-  const time = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return `${date} ${time(start)}–${time(end)} ${tzLabel}`;
 }
 
 export function TimezoneProvider({ children }: { children: ReactNode }) {

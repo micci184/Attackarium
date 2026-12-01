@@ -87,6 +87,31 @@ export function formatUtcHourRange(
   return `${startText}–${end.toISOString().slice(11, 16)} UTC`;
 }
 
+/**
+ * Local-time version of formatUtcHourRange. The hour is the UTC hour, so in a
+ * zone with a half-hour offset the range reads e.g. 00:30–01:30. When the two
+ * ends have different offsets (a daylight-saving change inside the hour, where
+ * a backward change would read 01:00–01:00), one zone label cannot describe
+ * both, so the UTC range is shown instead.
+ */
+export function formatLocalHourRange(
+  isoString: string | null | undefined,
+  variant: "datetime" | "short",
+  tzLabel: string,
+): string {
+  const start = utcHourStart(isoString);
+  if (!start) return "—";
+  const end = new Date(start.getTime() + HOUR_MS);
+  if (start.getTimezoneOffset() !== end.getTimezoneOffset()) {
+    return formatUtcHourRange(isoString, variant);
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
+  const date = variant === "short" ? day : `${start.getFullYear()}-${day}`;
+  const time = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date} ${time(start)}–${time(end)} ${tzLabel}`;
+}
+
 export function formatJstDateTime(isoString: string | null | undefined): string {
   if (!isoString) return "—";
   const date = parseTimestamp(isoString);
