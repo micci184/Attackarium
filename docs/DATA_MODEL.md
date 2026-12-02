@@ -22,6 +22,8 @@ The first operator-managed sensor is planned for AWS **`us-east-1` (N. Virginia)
 | `source_context_daily_counts` (#113 A5) | `date_utc`, `dimension` (`country` / `asn` / `network_type`), `dimension_key` (`unknown` = no label), `as_org` (ASN rows: most frequent label that day), `event_count`, `unique_source_count` | PRIVATE. Events and distinct sources per observed UTC day by source label; no address, hash, or per-source row. Rebuilt for the trailing rollup window by `rollup_source_context()` inside the 15-minute maintenance (backfilled once from the oldest stored event) and retained long-term, so source trends outlive the 30-day event window. Not public yet |
 | `source_context_window_counts` (#113 A5) | `window_days` (1 / 7 / 30), `window_start`, `window_end` (exclusive), `dimension`, `dimension_key`, `as_org`, `event_count`, `unique_source_count` | PRIVATE. The same labels over the last 1, 7, and 30 complete UTC days, counted from events (distinct sources cannot be summed across days). A day counts only after its last hour has passed the one-hour publication delay, so before 01:00 UTC the windows still end the day before. Two derived keys per window and dimension are computed over source identities: `other` (every key below k = 3, counted as one set, so a source seen under two small keys counts once) and `total` (every source in the window, the share denominator). Rebuilt on every maintenance run. Public only through `public_source_context` |
 | `public_source_context` (#113 A5, view) | Same columns as `source_context_window_counts` without `updated_at` | PUBLIC (`anon`, `authenticated`), `security_barrier`. Only keys with at least k = 3 distinct sources, plus the `other` and `total` rows. Labels are DB-IP Lite estimates (CC BY 4.0, attribution shown on the dashboard) and describe the network, not the actor. The dashboard and the Remote MCP tools read it through the same view model |
+| `public_sources` (ADR-030, view) | `window_days` (1 / 7 / 30), `source_id`, `first_seen`, `last_seen`, `active_days`, `event_count`, `service_count`, `protocols`, `dst_ports`, `candidate_cve_event_count`, `src_country`, `src_network_type` | PUBLIC (`anon`, `authenticated`), `security_barrier`. One row per source ID (16-hex prefix of `src_ip_hash`) per window of elapsed hours ending at the publication cutoff. Hour-precision times; latest country and network type only (no ASN / AS organization). Computed on demand from `attack_events` |
+| `public_source_profiles` (ADR-030, view) | `source_id`, `profile` (jsonb: summary, daily counts, services, event types, HTTP paths, candidate CVEs, country / network type history) | PUBLIC (`anon`, `authenticated`), `security_barrier`. Every publishable retained event of one source; readers filter by `source_id` (pushed down to the source-ID index). Hour-precision times; HTTP paths only when k-eligible in `public_pattern_eligibility`, other paths NULL |
 | `public_pattern_eligibility` (#88) | `pattern_type` (`http_path`), `pattern_key`, `protocol`, `unique_source_count`, `crossed_at`, `last_seen_at` | PRIVATE. HTTP paths seen from at least k = 3 distinct sources in the rolling 30-day window, rebuilt by `rollup_public_pattern_eligibility()` in the 15-minute maintenance. `crossed_at` is when the k-th source first sent the path. Never pruned or revoked. Public views publish a path (and an `http_path` pattern, with `unique_source_count`) only when it is listed here |
 | `sensor_status_events` (Phase 1 ext) | `id`, `sensor_id`, `status` (`healthy` / `degraded` / `offline` / `error`), `started_at`, `ended_at`, `summary` | Records collection outages so UI separates zero-traffic periods from coverage gaps |
 | `ingest_receipts` | `sensor_id`, `request_id`, `received_at`, `expires_at` | Bounded anti-replay nonce & atomic per-sensor sliding-window rate-limit store |
@@ -76,8 +78,10 @@ produced the labels (NULL = not enriched). `src_network_type` (`cloud`,
 `hosting`, `unclassified`) comes from a short versioned ASN list at ingest
 (`network_type_version`); `unclassified` only means "not a listed cloud or
 hosting network". The labels describe the network, not the actor, and are not
-published per event (#88). They are public only as k-thresholded counts of
-distinct sources over complete UTC days (`public_source_context`, #113 A5). `geoip_releases` (operator-only, RLS on, no
+published per event (#88). They are public as k-thresholded counts of
+distinct sources over complete UTC days (`public_source_context`, #113 A5),
+and, since ADR-030, country and network type (not ASN or AS organization) per
+source ID without a threshold (`public_sources`, `public_source_profiles`). `geoip_releases` (operator-only, RLS on, no
 policies) lists the validated monthly database files kept in the private
 `geoip` Storage bucket.
 
@@ -96,6 +100,13 @@ source ID can confirm a guessed address only together with `IP_HASH_SALT`,
 which stays in the ingest secret store. Every list and profile view writes an
 `admin_audit_logs` entry (`source.list.view`, `source.profile.view` with the
 source ID) before any data is read.
+
+**Public source profiles (ADR-030).** `public_sources` and
+`public_source_profiles` publish the same per-source behavior under the public
+rules: only events past the one-hour publication delay, times truncated to the
+UTC hour, k-eligible HTTP paths only, and country / network type labels only.
+The operator functions above keep the unrestricted view (exact times, every
+redacted path, ASN and AS organization, enrichment versions).
 
 The sensor spool may still contain `src_ip` until ingest acknowledges the batch
 or 24 hours pass, because hashing happens where the salt lives. Credentials and

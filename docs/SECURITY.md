@@ -106,17 +106,30 @@ direct `anon` REST read get the same data:
 | Second-precision timing | Public event, detection, and match times are truncated to the UTC hour (the dashboard shows them as hour ranges, e.g. `19:00–20:00 UTC`, so they are not read as exact times); `last_event_at` / `last_error_at` are not published; heartbeat floored to 5 minutes; outage intervals widened to 15 minutes (still distinguishes "0 events" from a gap) |
 | Watching the current hour fill up | Events, detections, matches, and hourly buckets are published about one hour after their hour closes; pattern rows (counts, first/last seen) and path source counts are built only from observations that are already publishable |
 | Flooding a marker into top lists | Top paths are ranked by distinct sources, then events |
-| Per-event country / ASN / AS organization / network type | Not published per event (tracking risk); stored privately since ADR-029. Public only through `public_source_context` (#113 Phase A5): distinct sources over the last 1, 7, or 30 **complete UTC days** (a day counts once its last hour is past the one-hour delay), a key named only with **k = 3 distinct sources**, smaller keys merged into `other`, ranked by sources. Never by address, hash, or per source. Remote MCP (`get_attack_trends`, `get_observation_summary`) reuses the same view model and k, with the DB-IP attribution |
+| Per-event country / ASN / AS organization / network type | Not published per event (tracking risk); stored privately since ADR-029. Public only through `public_source_context` (#113 Phase A5): distinct sources over the last 1, 7, or 30 **complete UTC days** (a day counts once its last hour is past the one-hour delay), a key named only with **k = 3 distinct sources**, smaller keys merged into `other`, ranked by sources. Never by address or hash. Per-source country and network type (not ASN) are public on source profiles since ADR-030. Remote MCP (`get_attack_trends`, `get_observation_summary`) reuses the same view model and k, with the DB-IP attribution |
 
-**Operator-only source profiles (#113 Phase A2).** Per-source history is
-reachable only through the Admin Console (`/admin/sources`: allowlist, aal2,
-server-side checks) and two `service_role`-only database functions. Sources are
+**Operator source profiles (#113 Phase A2).** The unrestricted per-source
+history is reachable only through the Admin Console (`/admin/sources`:
+allowlist, aal2, server-side checks) and two `service_role`-only database
+functions; a restricted version is public since ADR-030 (below). Sources are
 shown by a 16-hex source ID (a prefix of the keyed hash), never by address or
 full hash, and every list or profile view is audited before data is read (no
 audit entry, no data). Source IDs appear in console URLs and audit entries; on
 their own they reveal nothing, and confirming a guessed address needs
-`IP_HASH_SALT`, which is not on Vercel. Profiles never reach public views, the
-public dashboard, or Remote MCP.
+`IP_HASH_SALT`, which is not on Vercel. The console shows the unrestricted
+profile (exact times, every redacted path, ASN, AS organization).
+
+**Public source profiles (ADR-030).** `/sources` and `/sources/<source ID>`
+publish per-source behavior through `public_sources` and
+`public_source_profiles` with the controls above (one-hour delay, hour-precision
+times, k-eligible paths only, country and network type only). The operator
+accepted the remaining risk (2026-12-02): with one sensor, a sender that probes
+a suspected address can find its own source by its port set, hour, and event
+types, which confirms the sensor; per-source histories let anyone follow one
+sender for 30 days; and if `IP_HASH_SALT` leaked, every published source ID
+could be tested against IPv4 addresses. No address, full hash, payload,
+credential, or per-sensor detail is published, and Remote MCP does not expose
+source profiles.
 
 **Accepted residual risks:** an actor with at least k source IPs (cloud VMs,
 proxies, botnets) can still plant a path slowly; a large distinctive burst can
