@@ -81,6 +81,21 @@ distinct sources over complete UTC days (`public_source_context`, #113 A5). `geo
 policies) lists the validated monthly database files kept in the private
 `geoip` Storage bucket.
 
+**Operator-only source profiles (#113 Phase A2).** `admin_source_list(p_now,
+p_days, p_limit)` and `admin_source_profile(p_source_id)` summarize source
+behavior from `src_ip_hash` for the Admin Console (`/admin/sources`): first/last
+seen, active UTC days, protocols and ports, event types, redacted HTTP paths,
+candidate-CVE matches, and label history. They are `SECURITY INVOKER`
+functions with an empty `search_path`, executable by `service_role` only (tests
+deny `anon` and `authenticated`). No table is added: profiles are computed from
+retained events, so they end with the 30-day event retention or a salt
+rotation. A source is addressed by its **source ID**, the first 16 hex
+characters of `src_ip_hash`; the full hash is never returned. Like the hash, a
+source ID can confirm a guessed address only together with `IP_HASH_SALT`,
+which stays in the ingest secret store. Every list and profile view writes an
+`admin_audit_logs` entry (`source.list.view`, `source.profile.view` with the
+source ID) before any data is read.
+
 The sensor spool may still contain `src_ip` until ingest acknowledges the batch
 or 24 hours pass, because hashing happens where the salt lives. Credentials and
 raw bodies are removed before that spool write. There is no `INGEST_ALLOW_RAW_IP`
@@ -94,6 +109,7 @@ switch.
 - `epss_daily_scores` primary key `(cve_id, score_date)` also indexes the foreign key to `vulnerabilities`; `epss_daily_scores(score_date DESC)` supports date-range and retention queries.
 - `daily_stats(date_utc DESC)`, `(sensor_id, date_utc DESC)`.
 - `ingest_receipts(expires_at)`, `(sensor_id, received_at DESC)`.
+- `attack_events((left(src_ip_hash, 16)), observed_at DESC) WHERE src_ip_hash IS NOT NULL` for operator source profiles (#113 A2).
 - Phase 1 extension indexes: `attack_events(attack_category, observed_at DESC) WHERE attack_category IS NOT NULL`, `event_aggregates(granularity, bucket_start DESC)` plus `sensor_id`, `observed_patterns(pattern_type, last_seen_at DESC)`, `sensor_status_events(sensor_id, started_at DESC)`.
 - Phase 2 indexes: `mcp_usage_buckets(granularity, bucket_start DESC)`, `mcp_rate_limit_windows(expires_at)`, `admin_audit_logs(created_at DESC)`, `admin_audit_logs(actor_user_id, created_at DESC)`. `user_mcp_entitlements(user_id)` is the primary key used by the own-row policy.
 

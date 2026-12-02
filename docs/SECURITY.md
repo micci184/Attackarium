@@ -108,6 +108,16 @@ direct `anon` REST read get the same data:
 | Flooding a marker into top lists | Top paths are ranked by distinct sources, then events |
 | Per-event country / ASN / AS organization / network type | Not published per event (tracking risk); stored privately since ADR-029. Public only through `public_source_context` (#113 Phase A5): distinct sources over the last 1, 7, or 30 **complete UTC days** (a day counts once its last hour is past the one-hour delay), a key named only with **k = 3 distinct sources**, smaller keys merged into `other`, ranked by sources. Never by address, hash, or per source. Remote MCP (`get_attack_trends`, `get_observation_summary`) reuses the same view model and k, with the DB-IP attribution |
 
+**Operator-only source profiles (#113 Phase A2).** Per-source history is
+reachable only through the Admin Console (`/admin/sources`: allowlist, aal2,
+server-side checks) and two `service_role`-only database functions. Sources are
+shown by a 16-hex source ID (a prefix of the keyed hash), never by address or
+full hash, and every list or profile view is audited before data is read (no
+audit entry, no data). Source IDs appear in console URLs and audit entries; on
+their own they reveal nothing, and confirming a guessed address needs
+`IP_HASH_SALT`, which is not on Vercel. Profiles never reach public views, the
+public dashboard, or Remote MCP.
+
 **Accepted residual risks:** an actor with at least k source IPs (cloud VMs,
 proxies, botnets) can still plant a path slowly; a large distinctive burst can
 show in daily aggregates (volume spike); a rare fixed-vocabulary signal (for
