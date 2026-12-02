@@ -42,7 +42,11 @@ values
   ('a2000000-0000-4000-8000-000000000007', 'sensor-srcprof-01', timestamptz '2026-11-25 00:00:00+00', 'ssh', 22, 'ssh_login_attempt', null, null, null,
    repeat('b', 64), null, null, null, null, null, null, null),
   ('a2000000-0000-4000-8000-000000000008', 'sensor-srcprof-01', timestamptz '2026-11-20 09:00:00+00', 'ftp', 21, 'ftp_login_attempt', null, null, null,
-   repeat('a', 16) || repeat('d', 48), null, null, null, null, null, null, null);
+   repeat('a', 16) || repeat('d', 48), null, null, null, null, null, null, null),
+  -- Source E: 2026-03-07 16:30 UTC, for the elapsed-hours window across the
+  -- US daylight-saving change on 2026-03-08.
+  ('a2000000-0000-4000-8000-000000000009', 'sensor-srcprof-01', timestamptz '2026-03-07 16:30:00+00', 'ssh', 22, 'ssh_login_attempt', null, null, null,
+   repeat('e', 64), null, null, null, null, null, null, null);
 
 insert into public.detections (id, event_id, rule_id, rule_version, classification, confidence, evidence_redacted)
 values ('a2000000-0000-4000-8000-0000000000d1', 'a2000000-0000-4000-8000-000000000003',
@@ -57,22 +61,33 @@ do $$
 declare
   r record;
   n integer;
+  v_ids text[];
 begin
   select count(*) into n
   from public.admin_source_list(timestamptz '2026-11-25 00:00:00+00', 7, 50);
-  -- A (full hash), the colliding D, and B; C is older; the hashless event is skipped.
-  if n <> 3 then
-    raise exception 'expected 3 sources in the 7-day list, got %', n;
+  -- A and the colliding D form one source ID; B; C is older; the hashless
+  -- event is skipped.
+  if n <> 2 then
+    raise exception 'expected 2 sources in the 7-day list, got %', n;
   end if;
 
   select * into strict r
   from public.admin_source_list(timestamptz '2026-11-25 00:00:00+00', 7, 1);
-  if r.source_id <> repeat('a', 16) or r.event_count <> 3 or r.active_days <> 2
-     or r.protocols <> array['http', 'ssh'] or r.dst_ports <> array[22, 80]
-     or r.candidate_cve_event_count <> 1
-     or r.first_seen <> timestamptz '2026-11-23 10:00:00+00'
-     or r.last_seen <> timestamptz '2026-11-24 23:30:00+00' then
+  if r.source_id is distinct from repeat('a', 16) or r.event_count is distinct from 4::bigint
+     or r.active_days is distinct from 3
+     or r.protocols is distinct from array['ftp', 'http', 'ssh']
+     or r.dst_ports is distinct from array[21, 22, 80]
+     or r.candidate_cve_event_count is distinct from 1::bigint
+     or r.first_seen is distinct from timestamptz '2026-11-20 09:00:00+00'
+     or r.last_seen is distinct from timestamptz '2026-11-24 23:30:00+00' then
     raise exception 'source A list row wrong: %', row_to_json(r);
+  end if;
+
+  -- The limit counts source IDs, so a prefix collision cannot push B out.
+  select array_agg(source_id order by event_count desc) into v_ids
+  from public.admin_source_list(timestamptz '2026-11-25 00:00:00+00', 7, 2);
+  if v_ids is distinct from array[repeat('a', 16), repeat('b', 16)] then
+    raise exception 'limit 2 returned %', v_ids;
   end if;
   -- Latest label wins (US after JP).
   if r.src_country is distinct from 'US' or r.src_asn is distinct from 'AS16509'
@@ -84,7 +99,8 @@ begin
   select * into strict r
   from public.admin_source_list(timestamptz '2026-11-25 00:00:00+00', 7, 50)
   where source_id = repeat('b', 16);
-  if r.event_count <> 1 or r.src_country is not null or r.candidate_cve_event_count <> 0 then
+  if r.event_count is distinct from 1::bigint or r.src_country is not null
+     or r.candidate_cve_event_count is distinct from 0::bigint then
     raise exception 'source B list row wrong: %', row_to_json(r);
   end if;
 
@@ -103,6 +119,23 @@ begin
     raise exception 'list returned a value that is not a 16-hex source ID';
   end if;
 end $$;
+
+-- 1b. The window is elapsed hours: in a New York session, 24 hours before
+-- 2026-03-08 16:00 UTC is 2026-03-07 16:00 UTC (a calendar day would start at
+-- 17:00 UTC because the clocks moved forward).
+set local time zone 'America/New_York';
+do $$
+declare
+  n integer;
+begin
+  select count(*) into n
+  from public.admin_source_list(timestamptz '2026-03-08 16:00:00+00', 1, 50)
+  where source_id = repeat('e', 16);
+  if n <> 1 then
+    raise exception 'source E at 16:30 UTC must be inside the 24-hour window';
+  end if;
+end $$;
+set local time zone interval '+09:00';
 
 -- 2. Input bounds.
 do $$
@@ -150,45 +183,53 @@ declare
   p jsonb;
 begin
   p := public.admin_source_profile(repeat('b', 16));
+  if p is null then
+    raise exception 'profile B is NULL';
+  end if;
   -- B over every retained event: includes the event at 2026-11-25 00:00.
-  if (p->>'event_count')::int <> 2 or (p->>'source_hash_count')::int <> 1 then
+  if (p->>'event_count')::int is distinct from 2 or (p->>'source_hash_count')::int is distinct from 1 then
     raise exception 'profile B summary wrong: %', p;
   end if;
 
   p := public.admin_source_profile(repeat('a', 16));
+  if p is null then
+    raise exception 'profile A is NULL';
+  end if;
   -- A and the colliding D share the source ID: 4 events, 2 hashes.
-  if (p->>'event_count')::int <> 4 or (p->>'source_hash_count')::int <> 2
-     or (p->>'active_days')::int <> 3 then
+  if (p->>'event_count')::int is distinct from 4 or (p->>'source_hash_count')::int is distinct from 2
+     or (p->>'active_days')::int is distinct from 3
+     or (p->>'service_count')::int is distinct from 3 then
     raise exception 'profile A summary wrong: %', p;
   end if;
   -- UTC days, not session-local dates.
-  if p->'daily' <> '[{"date_utc": "2026-11-20", "event_count": 1},
+  if p->'daily' is distinct from '[{"date_utc": "2026-11-20", "event_count": 1},
                      {"date_utc": "2026-11-23", "event_count": 1},
                      {"date_utc": "2026-11-24", "event_count": 2}]'::jsonb then
     raise exception 'profile A daily wrong: %', p->'daily';
   end if;
-  if jsonb_array_length(p->'services') <> 3
-     or p->'services'->0->>'protocol' <> 'ftp' then
+  if jsonb_array_length(p->'services') is distinct from 3
+     or p->'services'->0->>'protocol' is distinct from 'ftp' then
     raise exception 'profile A services wrong: %', p->'services';
   end if;
-  if p->'http_paths' <> '[{"http_method": "GET", "path": "/developmentserver/metadatauploader", "event_count": 1, "last_seen": "2026-11-24T21:00:00+09:00"}]'::jsonb then
+  if p->'http_paths' is distinct from '[{"http_method": "GET", "path": "/developmentserver/metadatauploader", "event_count": 1, "last_seen": "2026-11-24T21:00:00+09:00"}]'::jsonb then
     raise exception 'profile A http_paths wrong: %', p->'http_paths';
   end if;
-  if jsonb_array_length(p->'candidate_cves') <> 1
-     or p->'candidate_cves'->0->>'cve_id' <> 'CVE-2025-31324'
-     or (p->'candidate_cves'->0->>'event_count')::int <> 1 then
+  if jsonb_array_length(p->'candidate_cves') is distinct from 1
+     or p->'candidate_cves'->0->>'cve_id' is distinct from 'CVE-2025-31324'
+     or (p->'candidate_cves'->0->>'event_count')::int is distinct from 1 then
     raise exception 'profile A candidate_cves wrong: %', p->'candidate_cves';
   end if;
   -- Label history, newest first: US (2 events), JP (1), unlabeled D (1).
-  if jsonb_array_length(p->'labels') <> 3
-     or p->'labels'->0->>'src_country' <> 'US'
-     or (p->'labels'->0->>'event_count')::int <> 2
-     or p->'labels'->0->>'enrichment_db_version' <> '2026-11' then
+  if jsonb_array_length(p->'labels') is distinct from 3
+     or p->'labels'->0->>'src_country' is distinct from 'US'
+     or (p->'labels'->0->>'event_count')::int is distinct from 2
+     or p->'labels'->0->>'enrichment_db_version' is distinct from '2026-11' then
     raise exception 'profile A labels wrong: %', p->'labels';
   end if;
 
-  -- No full hash anywhere in the profile.
-  if p::text like '%' || repeat('a', 17) || '%' then
+  -- Neither full hash (A's nor the colliding D's) appears in the profile.
+  if strpos(p::text, repeat('a', 64)) > 0
+     or strpos(p::text, repeat('a', 16) || repeat('d', 48)) > 0 then
     raise exception 'profile leaked a full hash';
   end if;
 

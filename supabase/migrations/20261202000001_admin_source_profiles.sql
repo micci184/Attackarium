@@ -4,21 +4,25 @@
 -- Source behavior from the keyed hash, for the operator console only. Nothing
 -- here is reachable by anon or authenticated, and no new table is created:
 -- profiles are computed on demand from attack_events, so they follow the
--- event retention (30 days) and end with it or with a salt rotation.
+-- event retention (30 days). A salt rotation gives new observations new IDs;
+-- profiles of the old IDs stay readable until retention prunes their events.
 --
 -- Source ID: the first 16 hex characters of src_ip_hash (64 bits). The console
--- uses it in URLs and audit entries instead of the full hash. On its own it
+-- uses it in URLs and audit entries instead of the full hash, and both
+-- functions group by it, so a source appears once. On its own it
 -- reveals nothing; like the full hash, it can confirm a guessed address only
 -- with IP_HASH_SALT, which stays in the ingest secret store (ADR-014/022).
 -- A prefix collision is possible in principle; the profile reports how many
 -- full hashes share the ID (source_hash_count) so the console can say so.
 --
 --   admin_source_list(p_now, p_days, p_limit)   Sources active in the last
---       p_days days before p_now, most events first: first/last seen, active
+--       24 * p_days elapsed hours before p_now, most events first: first/last seen, active
 --       UTC days, protocols, ports, candidate-CVE events, latest labels.
 --   admin_source_profile(p_source_id)           One source over every
 --       retained event: daily counts, protocol/port, event types, HTTP paths
 --       (already redacted at ingest), candidate CVEs, and label history.
+--       Services are capped at 200 rows (most events first) with the true
+--       count in service_count; other lists are capped at 50 / 20 rows.
 --
 -- Both are SECURITY INVOKER with an empty search_path, executable by
 -- service_role only. Inputs are bounded and validated.
@@ -69,7 +73,7 @@ begin
   with windowed as (
     select
       e.id,
-      e.src_ip_hash,
+      pg_catalog.left(e.src_ip_hash, 16) as source_id,
       e.observed_at,
       e.protocol,
       e.dst_port,
@@ -79,12 +83,14 @@ begin
       e.src_network_type
     from public.attack_events e
     where e.src_ip_hash is not null
-      and e.observed_at >= p_now - pg_catalog.make_interval(days => p_days)
+      -- Elapsed hours, not calendar days: a day interval would follow the
+      -- session time zone across a daylight-saving change.
+      and e.observed_at >= p_now - pg_catalog.make_interval(hours => 24 * p_days)
       and e.observed_at < p_now
   ),
   per_source as (
     select
-      w.src_ip_hash,
+      w.source_id,
       pg_catalog.min(w.observed_at) as first_seen,
       pg_catalog.max(w.observed_at) as last_seen,
       pg_catalog.count(distinct (w.observed_at at time zone 'UTC')::date)::integer as active_days,
@@ -97,24 +103,24 @@ begin
         )
       )::bigint as candidate_cve_event_count
     from windowed w
-    group by w.src_ip_hash
-    order by event_count desc, last_seen desc, w.src_ip_hash
+    group by w.source_id
+    order by event_count desc, last_seen desc, w.source_id
     limit p_limit
   ),
   latest_label as (
-    select distinct on (w.src_ip_hash)
-      w.src_ip_hash,
+    select distinct on (w.source_id)
+      w.source_id,
       w.src_country,
       w.src_asn,
       w.src_as_org,
       w.src_network_type
     from windowed w
-    where w.src_ip_hash in (select ps.src_ip_hash from per_source ps)
+    where w.source_id in (select ps.source_id from per_source ps)
       and (w.src_country is not null or w.src_asn is not null or w.src_network_type is not null)
-    order by w.src_ip_hash, w.observed_at desc
+    order by w.source_id, w.observed_at desc
   )
   select
-    pg_catalog.left(ps.src_ip_hash, 16),
+    ps.source_id,
     ps.first_seen,
     ps.last_seen,
     ps.active_days,
@@ -127,13 +133,13 @@ begin
     ll.src_as_org,
     ll.src_network_type
   from per_source ps
-  left join latest_label ll on ll.src_ip_hash = ps.src_ip_hash
-  order by ps.event_count desc, ps.last_seen desc, ps.src_ip_hash;
+  left join latest_label ll on ll.source_id = ps.source_id
+  order by ps.event_count desc, ps.last_seen desc, ps.source_id;
 end;
 $$;
 
 comment on function public.admin_source_list(timestamptz, integer, integer) is
-  'OPERATOR ONLY (service_role). Sources active in the last p_days (1-30) days before p_now, keyed by the 16-hex source ID (prefix of src_ip_hash). Never expose through public views, the public dashboard, or Remote MCP.';
+  'OPERATOR ONLY (service_role). Sources active in the last 24 * p_days (1-30) hours before p_now, keyed by the 16-hex source ID (prefix of src_ip_hash). Never expose through public views, the public dashboard, or Remote MCP.';
 
 revoke all on function public.admin_source_list(timestamptz, integer, integer)
   from public, anon, authenticated;
@@ -187,6 +193,9 @@ begin
     'active_days', (
       select pg_catalog.count(distinct (s.observed_at at time zone 'UTC')::date) from src s
     ),
+    'service_count', (
+      select pg_catalog.count(*) from (select distinct s.protocol, s.dst_port from src s) sp
+    ),
     'daily', coalesce((
       select pg_catalog.jsonb_agg(
         pg_catalog.jsonb_build_object('date_utc', d.day, 'event_count', d.n)
@@ -215,6 +224,8 @@ begin
           pg_catalog.max(s.observed_at) as last_seen
         from src s
         group by s.protocol, s.dst_port
+        order by n desc, s.protocol, s.dst_port
+        limit 200
       ) p
     ), '[]'::jsonb),
     'event_types', coalesce((

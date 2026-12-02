@@ -17,6 +17,9 @@ import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 
 export const dynamic = "force-dynamic";
 
+/** Ports shown per row; the count of the rest is shown, never hidden. */
+const PORT_PREVIEW = 12;
+
 export default async function AdminSourcesPage({
   searchParams,
 }: {
@@ -151,7 +154,13 @@ export default async function AdminSourcesPage({
                       <td className="px-3 py-2 text-right tabular-nums">{row.active_days}</td>
                       <td className="px-3 py-2">
                         {row.protocols.join(", ")}
-                        <span className="text-slate-500"> · {row.dst_ports.join(", ")}</span>
+                        <span className="text-slate-500">
+                          {" "}
+                          · {row.dst_ports.slice(0, PORT_PREVIEW).join(", ")}
+                          {row.dst_ports.length > PORT_PREVIEW
+                            ? ` +${row.dst_ports.length - PORT_PREVIEW} more`
+                            : ""}
+                        </span>
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {row.candidate_cve_event_count > 0 ? (

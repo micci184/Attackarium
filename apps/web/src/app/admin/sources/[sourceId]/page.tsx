@@ -148,7 +148,7 @@ export default async function AdminSourceProfilePage({
             {[
               ["Events", profile.event_count.toLocaleString()],
               ["Active UTC days", String(profile.active_days)],
-              ["Services touched", String(profile.services.length)],
+              ["Services touched", profile.service_count.toLocaleString()],
               ["Candidate CVEs", String(profile.candidate_cves.length)],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -162,7 +162,13 @@ export default async function AdminSourceProfilePage({
             <FormattedTime iso={profile.last_seen} />
           </p>
 
-          <Section title="Services (protocol / port)">
+          <Section
+            title={
+              profile.service_count > profile.services.length
+                ? `Services (protocol / port) — top ${profile.services.length} of ${profile.service_count.toLocaleString()} by events`
+                : "Services (protocol / port)"
+            }
+          >
             <Table
               columns={4}
               empty="No events."

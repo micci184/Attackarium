@@ -88,8 +88,9 @@ seen, active UTC days, protocols and ports, event types, redacted HTTP paths,
 candidate-CVE matches, and label history. They are `SECURITY INVOKER`
 functions with an empty `search_path`, executable by `service_role` only (tests
 deny `anon` and `authenticated`). No table is added: profiles are computed from
-retained events, so they end with the 30-day event retention or a salt
-rotation. A source is addressed by its **source ID**, the first 16 hex
+retained events, so they end with the 30-day event retention. A salt rotation
+gives new observations new source IDs; profiles of the old IDs stay readable
+until retention prunes their events. A source is addressed by its **source ID**, the first 16 hex
 characters of `src_ip_hash`; the full hash is never returned. Like the hash, a
 source ID can confirm a guessed address only together with `IP_HASH_SALT`,
 which stays in the ingest secret store. Every list and profile view writes an

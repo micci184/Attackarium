@@ -27,7 +27,15 @@ export function parseSourceWindowDays(raw: string | string[] | undefined): Sourc
 }
 
 const timestamp = z.string().min(1).max(64).refine((value) => !Number.isNaN(Date.parse(value)));
-const count = z.coerce.number().int().nonnegative();
+// PostgreSQL bigint can arrive as a JSON number or a decimal string. Anything
+// else (null, booleans, "") is rejected instead of being coerced to 0 or 1.
+const integerInput = z.union([z.number(), z.string().regex(/^\d{1,18}$/)]);
+const count = integerInput.transform(Number).pipe(z.number().int().nonnegative());
+const port = integerInput.transform(Number).pipe(z.number().int().min(1).max(65535));
+const confidence = z
+  .union([z.number(), z.string().regex(/^\d(\.\d+)?$/)])
+  .transform(Number)
+  .pipe(z.number().min(0).max(1));
 const shortText = z.string().max(512);
 const nullableText = shortText.nullable();
 
@@ -38,7 +46,8 @@ export const SourceListRowSchema = z.object({
   active_days: count,
   event_count: count,
   protocols: z.array(z.string().max(16)).max(16),
-  dst_ports: z.array(z.coerce.number().int().min(1).max(65535)).max(64),
+  // Every distinct port the source touched (not truncated in SQL).
+  dst_ports: z.array(port).max(65535),
   candidate_cve_event_count: count,
   src_country: nullableText,
   src_asn: nullableText,
@@ -55,12 +64,14 @@ export const SourceProfileSchema = z.object({
   last_seen: timestamp,
   event_count: count,
   active_days: count,
-  daily: z.array(z.object({ date_utc: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), event_count: count })).max(400),
+  /** Distinct protocol/port pairs; services lists at most 200 of them. */
+  service_count: count,
+  daily: z.array(z.object({ date_utc: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), event_count: count })),
   services: z
     .array(
       z.object({
         protocol: z.string().max(16),
-        dst_port: z.coerce.number().int().min(1).max(65535),
+        dst_port: port,
         event_count: count,
         first_seen: timestamp,
         last_seen: timestamp,
@@ -85,7 +96,7 @@ export const SourceProfileSchema = z.object({
       z.object({
         cve_id: z.string().regex(/^CVE-\d{4}-\d{4,}$/),
         match_type: shortText,
-        max_confidence: z.coerce.number().min(0).max(1),
+        max_confidence: confidence,
         event_count: count,
         last_seen: timestamp,
       }),
@@ -110,21 +121,30 @@ export const SourceProfileSchema = z.object({
 
 export type SourceProfile = z.infer<typeof SourceProfileSchema>;
 
-export function parseSourceList(rows: unknown): SourceListRow[] {
-  if (!Array.isArray(rows)) return [];
+/**
+ * Valid rows, or null when the payload is unreadable: not an array, or a
+ * non-empty array without a single valid row. An empty array is an empty window.
+ */
+export function parseSourceList(rows: unknown): SourceListRow[] | null {
+  if (!Array.isArray(rows)) return null;
   const parsed: SourceListRow[] = [];
   for (const row of rows) {
     const result = SourceListRowSchema.safeParse(row);
     if (result.success) parsed.push(result.data);
   }
-  return parsed;
+  return rows.length > 0 && parsed.length === 0 ? null : parsed;
 }
 
-/** null when the function returned NULL (no retained event) or a malformed object. */
-export function parseSourceProfile(value: unknown): SourceProfile | null {
-  if (value === null || value === undefined) return null;
+/**
+ * "absent" for SQL NULL (no retained event), "invalid" for a payload that
+ * fails validation: an unreadable profile is not reported as an unknown source.
+ */
+export function parseSourceProfile(
+  value: unknown,
+): { kind: "profile"; profile: SourceProfile } | { kind: "absent" } | { kind: "invalid" } {
+  if (value === null || value === undefined) return { kind: "absent" };
   const result = SourceProfileSchema.safeParse(value);
-  return result.success ? result.data : null;
+  return result.success ? { kind: "profile", profile: result.data } : { kind: "invalid" };
 }
 
 export type SourceRead<T> = { status: "ok"; data: T } | { status: "error" };
@@ -140,15 +160,16 @@ export async function fetchSourceList(
       p_limit: options.limit ?? SOURCE_LIST_LIMIT,
     });
     if (error) return { status: "error" };
-    return { status: "ok", data: parseSourceList(data) };
+    const rows = parseSourceList(data);
+    return rows === null ? { status: "error" } : { status: "ok", data: rows };
   } catch {
     return { status: "error" };
   }
 }
 
 /**
- * "missing": no retained event for this source ID (or an unreadable result).
- * The caller must have validated the ID with isSourceId first.
+ * data null: no retained event for this source ID (SQL NULL). A read error or
+ * an unreadable payload is status "error". Invalid IDs never reach the database.
  */
 export async function fetchSourceProfile(
   client: SupabaseClient,
@@ -160,7 +181,9 @@ export async function fetchSourceProfile(
       p_source_id: sourceId,
     });
     if (error) return { status: "error" };
-    return { status: "ok", data: parseSourceProfile(data) };
+    const parsed = parseSourceProfile(data);
+    if (parsed.kind === "invalid") return { status: "error" };
+    return { status: "ok", data: parsed.kind === "profile" ? parsed.profile : null };
   } catch {
     return { status: "error" };
   }

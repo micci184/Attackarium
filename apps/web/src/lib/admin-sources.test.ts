@@ -32,6 +32,7 @@ const profile = {
   last_seen: "2026-11-24T23:30:00+00:00",
   event_count: 3,
   active_days: 2,
+  service_count: 1,
   daily: [{ date_utc: "2026-11-23", event_count: 1 }],
   services: [
     { protocol: "ssh", dst_port: 22, event_count: 2, first_seen: "2026-11-23T10:00:00+00:00", last_seen: "2026-11-24T23:30:00+00:00" },
@@ -84,16 +85,50 @@ describe("parseSourceList / parseSourceProfile", () => {
       { ...listRow, dst_ports: [0] },
       null,
     ]);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0]?.event_count, 3);
-    assert.deepEqual(parseSourceList({ not: "an array" }), []);
+    assert.equal(rows?.length, 1);
+    assert.equal(rows?.[0]?.event_count, 3);
   });
 
-  it("returns null for NULL or a malformed profile", () => {
-    assert.equal(parseSourceProfile(null), null);
-    assert.equal(parseSourceProfile({ ...profile, source_id: "x" }), null);
-    assert.equal(parseSourceProfile({ ...profile, candidate_cves: [{ ...profile.candidate_cves[0], cve_id: "<b>" }] }), null);
-    assert.equal(parseSourceProfile(profile)?.candidate_cves[0]?.cve_id, "CVE-2025-31324");
+  it("separates an empty window from an unreadable payload", () => {
+    assert.deepEqual(parseSourceList([]), []);
+    assert.equal(parseSourceList({ not: "an array" }), null);
+    assert.equal(parseSourceList(null), null);
+    assert.equal(parseSourceList([{ ...listRow, source_id: "x" }]), null);
+  });
+
+  it("rejects null, boolean, and malformed numbers instead of coercing them", () => {
+    for (const bad of [
+      { event_count: null },
+      { event_count: true },
+      { event_count: "" },
+      { event_count: "3.5" },
+      { dst_ports: [true] },
+      { dst_ports: [null] },
+    ]) {
+      assert.equal(parseSourceList([{ ...listRow, ...bad }]), null, JSON.stringify(bad));
+    }
+    assert.equal(parseSourceList([{ ...listRow, event_count: 3 }])?.[0]?.event_count, 3);
+  });
+
+  it("keeps a source that touched more than 64 ports", () => {
+    const ports = Array.from({ length: 300 }, (_, i) => i + 1);
+    assert.equal(parseSourceList([{ ...listRow, dst_ports: ports }])?.[0]?.dst_ports.length, 300);
+  });
+
+  it("separates SQL NULL from a malformed profile", () => {
+    assert.deepEqual(parseSourceProfile(null), { kind: "absent" });
+    assert.deepEqual(parseSourceProfile({ ...profile, source_id: "x" }), { kind: "invalid" });
+    assert.deepEqual(parseSourceProfile({ ...profile, service_count: undefined }), { kind: "invalid" });
+    assert.deepEqual(
+      parseSourceProfile({ ...profile, candidate_cves: [{ ...profile.candidate_cves[0], cve_id: "<b>" }] }),
+      { kind: "invalid" },
+    );
+    assert.deepEqual(
+      parseSourceProfile({ ...profile, candidate_cves: [{ ...profile.candidate_cves[0], max_confidence: null }] }),
+      { kind: "invalid" },
+    );
+    const parsed = parseSourceProfile(profile);
+    assert.equal(parsed.kind === "profile" && parsed.profile.candidate_cves[0]?.cve_id, "CVE-2025-31324");
   });
 });
 
@@ -127,7 +162,18 @@ describe("fetchSourceList / fetchSourceProfile", () => {
     assert.equal(calls.length, 0);
     const ok = await fetchSourceProfile(client, "aaaaaaaaaaaaaaaa");
     assert.equal(ok.status, "ok");
+    assert.equal(ok.status === "ok" && ok.data?.source_id, "aaaaaaaaaaaaaaaa");
+    assert.equal(ok.status === "ok" && ok.data?.event_count, 3);
     assert.deepEqual(calls[0], { fn: "admin_source_profile", args: { p_source_id: "aaaaaaaaaaaaaaaa" } });
+  });
+
+  it("reports an unreadable payload as an error, not as an empty or unknown source", async () => {
+    const list = fakeClient(async () => ({ data: { rows: [] }, error: null }));
+    assert.deepEqual(await fetchSourceList(list.client, { now: new Date(), days: 7 }), { status: "error" });
+    const empty = fakeClient(async () => ({ data: [], error: null }));
+    assert.deepEqual(await fetchSourceList(empty.client, { now: new Date(), days: 7 }), { status: "ok", data: [] });
+    const bad = fakeClient(async () => ({ data: { ...profile, event_count: undefined }, error: null }));
+    assert.deepEqual(await fetchSourceProfile(bad.client, "aaaaaaaaaaaaaaaa"), { status: "error" });
   });
 
   it("treats a NULL profile as an unknown source", async () => {
