@@ -26,18 +26,18 @@ export function parseSourceWindowDays(raw: string | string[] | undefined): Sourc
   return 7;
 }
 
-const timestamp = z.string().min(1).max(64).refine((value) => !Number.isNaN(Date.parse(value)));
+export const timestamp = z.string().min(1).max(64).refine((value) => !Number.isNaN(Date.parse(value)));
 // PostgreSQL bigint can arrive as a JSON number or a decimal string. Anything
 // else (null, booleans, "") is rejected instead of being coerced to 0 or 1.
-const integerInput = z.union([z.number(), z.string().regex(/^\d{1,18}$/)]);
-const count = integerInput.transform(Number).pipe(z.number().int().nonnegative());
-const port = integerInput.transform(Number).pipe(z.number().int().min(1).max(65535));
-const confidence = z
+export const integerInput = z.union([z.number(), z.string().regex(/^\d{1,18}$/)]);
+export const count = integerInput.transform(Number).pipe(z.number().int().nonnegative());
+export const port = integerInput.transform(Number).pipe(z.number().int().min(1).max(65535));
+export const confidence = z
   .union([z.number(), z.string().regex(/^\d(\.\d+)?$/)])
   .transform(Number)
   .pipe(z.number().min(0).max(1));
-const shortText = z.string().max(512);
-const nullableText = shortText.nullable();
+export const shortText = z.string().max(512);
+export const nullableText = shortText.nullable();
 
 export const SourceListRowSchema = z.object({
   source_id: z.string().regex(SOURCE_ID_RE),

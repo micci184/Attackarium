@@ -267,7 +267,7 @@ function assertMockAllowed(): void {
   }
 }
 
-function getPublicSupabaseClient(): SupabaseClient | null {
+export function getPublicSupabaseClient(): SupabaseClient | null {
   assertMockAllowed();
   if (mockModeRequested()) return null;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

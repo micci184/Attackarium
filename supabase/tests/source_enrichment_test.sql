@@ -181,7 +181,8 @@ begin
   end if;
 end $$;
 
--- 5. Never exposed publicly.
+-- 5. Never exposed publicly. The one exception is the latest network type per
+-- source on public_sources (ADR-030); AS organization and versions stay private.
 do $$
 begin
   if exists (
@@ -190,6 +191,7 @@ begin
       and table_name like 'public\_%'
       and column_name in ('src_as_org', 'src_network_type', 'network_type_version', 'enrichment_source',
                           'enrichment_db_version', 'geoip_version', 'geoip_reported_at')
+      and not (table_name = 'public_sources' and column_name = 'src_network_type')
   ) then
     raise exception 'enrichment columns leaked into a public view';
   end if;

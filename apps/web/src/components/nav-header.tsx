@@ -55,6 +55,18 @@ const NAV_ITEMS: readonly NavItem[] = [
     ),
   },
   {
+    href: "/sources",
+    label: "Sources",
+    icon: (
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0">
+        <circle cx="4" cy="4.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+        <circle cx="4" cy="11.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+        <circle cx="12" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5.6 5.2L10.3 7.3M5.6 10.8L10.3 8.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
     href: "/sensors",
     label: "Coverage",
     icon: (
