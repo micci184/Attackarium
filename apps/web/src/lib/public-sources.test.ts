@@ -30,6 +30,7 @@ const profile = {
   event_count: 3,
   active_days: 2,
   service_count: 2,
+  candidate_cve_count: 0,
   daily: [{ date_utc: "2026-12-01", event_count: 1 }],
   services: [
     { protocol: "ssh", dst_port: 22, event_count: 2, first_seen: "2026-12-01T10:00:00+00:00", last_seen: "2026-12-02T03:00:00+00:00" },

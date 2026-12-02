@@ -168,6 +168,12 @@ cross join lateral (
     'service_count', (
       select pg_catalog.count(*) from (select distinct s.protocol, s.dst_port from src s) sp
     ),
+    -- Distinct CVEs before the 50-row candidate_cves cap.
+    'candidate_cve_count', (
+      select pg_catalog.count(distinct m.cve_id)
+      from src s
+      join public.event_cve_matches m on m.event_id = s.id
+    ),
     'daily', coalesce((
       select pg_catalog.jsonb_agg(
         pg_catalog.jsonb_build_object('date_utc', d.day, 'event_count', d.n)

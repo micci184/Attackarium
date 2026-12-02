@@ -74,7 +74,7 @@ function Profile({ profile }: { profile: PublicSourceProfile }) {
           ["Events", profile.event_count.toLocaleString("en-US")],
           ["Active UTC days", String(profile.active_days)],
           ["Services touched", profile.service_count.toLocaleString("en-US")],
-          ["Candidate CVEs", String(new Set(profile.candidate_cves.map((cve) => cve.cve_id)).size)],
+          ["Candidate CVEs", profile.candidate_cve_count.toLocaleString("en-US")],
         ].map(([label, value]) => (
           <div key={label} className="rounded-lg border border-slate-200 bg-white px-4 py-3">
             <dt className="text-xs font-medium text-slate-500">{label}</dt>

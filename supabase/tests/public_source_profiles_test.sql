@@ -177,7 +177,8 @@ begin
     raise exception 'profile A labels wrong: %', p->'labels';
   end if;
 
-  if jsonb_array_length(p->'candidate_cves') is distinct from 1 then
+  if jsonb_array_length(p->'candidate_cves') is distinct from 1
+     or (p->>'candidate_cve_count')::int is distinct from 1 then
     raise exception 'profile A candidate_cves wrong: %', p->'candidate_cves';
   end if;
 

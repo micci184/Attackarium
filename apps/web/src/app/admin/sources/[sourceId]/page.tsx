@@ -149,7 +149,13 @@ export default async function AdminSourceProfilePage({
               ["Events", profile.event_count.toLocaleString()],
               ["Active UTC days", String(profile.active_days)],
               ["Services touched", profile.service_count.toLocaleString()],
-              ["Candidate CVEs", String(new Set(profile.candidate_cves.map((cve) => cve.cve_id)).size)],
+              [
+              "Candidate CVEs",
+              // candidate_cves is capped at 50 rows; a full list may hide more.
+              `${new Set(profile.candidate_cves.map((cve) => cve.cve_id)).size}${
+                profile.candidate_cves.length >= 50 ? "+" : ""
+              }`,
+            ],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
                 <dt className="text-xs font-medium text-slate-500">{label}</dt>

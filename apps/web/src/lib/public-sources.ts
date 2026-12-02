@@ -46,6 +46,8 @@ export const PublicSourceProfileSchema = z.object({
   event_count: count,
   active_days: count,
   service_count: count,
+  /** Distinct CVEs; candidate_cves lists at most 50 (CVE, match type) rows. */
+  candidate_cve_count: count,
   daily: z.array(z.object({ date_utc: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), event_count: count })),
   services: z
     .array(
