@@ -36,7 +36,7 @@ public REST APIs are explicitly out of scope.
 | Background jobs | Hourly/daily rollups, configurable retention cleanup, KEV/EPSS/NVD enrichment, deterministic rules, AI draft reports | Scheduled server-side jobs |
 | Public dashboard | Login-free sanitized dashboard (24h/30d trends, protocol & pattern breakdowns, representative HTTP paths, sensor health & coverage gaps) | Vercel / Next.js |
 | Remote MCP Server | Read-only Streamable HTTP MCP via Vercel `mcp-handler` (3 initial tools, no Cloudflare Workers, no general public REST API) | Vercel Functions |
-| Admin Console | Operator-only MCP Usage analytics, entitlement management, report review, audit trail (default-deny, server allowlist, MFA) | Vercel / Next.js |
+| Admin Console | Operator-only MCP Usage analytics, entitlement management, report review, source profiles by source ID (#113 A2, audited per view), audit trail (default-deny, server allowlist, MFA) | Vercel / Next.js |
 
 ## 3. Protocol and port assignment
 

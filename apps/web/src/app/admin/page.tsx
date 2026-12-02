@@ -156,12 +156,21 @@ export default async function AdminConsolePage() {
             Admin Console
           </h1>
         </div>
-        <Link
-          href="/admin/mcp-usage"
-          className="rounded-md bg-[#632ca6] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#53238d]"
-        >
-          View MCP Usage
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/admin/sources"
+            prefetch={false}
+            className="rounded-md border border-[#632ca6] px-3.5 py-2 text-sm font-medium text-[#632ca6] hover:bg-[#632ca6]/5"
+          >
+            View Sources
+          </Link>
+          <Link
+            href="/admin/mcp-usage"
+            className="rounded-md bg-[#632ca6] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#53238d]"
+          >
+            View MCP Usage
+          </Link>
+        </div>
       </header>
 
       {/* Summary KPIs (aggregate counts only, no PII) */}
