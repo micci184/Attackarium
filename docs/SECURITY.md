@@ -108,9 +108,10 @@ direct `anon` REST read get the same data:
 | Flooding a marker into top lists | Top paths are ranked by distinct sources, then events |
 | Per-event country / ASN / AS organization / network type | Not published per event (tracking risk); stored privately since ADR-029. Public only through `public_source_context` (#113 Phase A5): distinct sources over the last 1, 7, or 30 **complete UTC days** (a day counts once its last hour is past the one-hour delay), a key named only with **k = 3 distinct sources**, smaller keys merged into `other`, ranked by sources. Never by address or hash. Per-source country and network type (not ASN) are public on source profiles since ADR-030. Remote MCP (`get_attack_trends`, `get_observation_summary`) reuses the same view model and k, with the DB-IP attribution |
 
-**Operator-only source profiles (#113 Phase A2).** Per-source history is
-reachable only through the Admin Console (`/admin/sources`: allowlist, aal2,
-server-side checks) and two `service_role`-only database functions. Sources are
+**Operator source profiles (#113 Phase A2).** The unrestricted per-source
+history is reachable only through the Admin Console (`/admin/sources`:
+allowlist, aal2, server-side checks) and two `service_role`-only database
+functions; a restricted version is public since ADR-030 (below). Sources are
 shown by a 16-hex source ID (a prefix of the keyed hash), never by address or
 full hash, and every list or profile view is audited before data is read (no
 audit entry, no data). Source IDs appear in console URLs and audit entries; on

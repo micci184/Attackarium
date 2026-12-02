@@ -78,8 +78,10 @@ produced the labels (NULL = not enriched). `src_network_type` (`cloud`,
 `hosting`, `unclassified`) comes from a short versioned ASN list at ingest
 (`network_type_version`); `unclassified` only means "not a listed cloud or
 hosting network". The labels describe the network, not the actor, and are not
-published per event (#88). They are public only as k-thresholded counts of
-distinct sources over complete UTC days (`public_source_context`, #113 A5). `geoip_releases` (operator-only, RLS on, no
+published per event (#88). They are public as k-thresholded counts of
+distinct sources over complete UTC days (`public_source_context`, #113 A5),
+and, since ADR-030, country and network type (not ASN or AS organization) per
+source ID without a threshold (`public_sources`, `public_source_profiles`). `geoip_releases` (operator-only, RLS on, no
 policies) lists the validated monthly database files kept in the private
 `geoip` Storage bucket.
 
