@@ -1,6 +1,13 @@
 import Link from "next/link";
 import { MethodologyBanner } from "@/components/methodology-banner";
-import { SourceDisclaimer, SourceTable, num, td, th } from "@/components/source-pages";
+import {
+  BehaviorSummaryPanels,
+  SourceDisclaimer,
+  SourceTable,
+  num,
+  td,
+  th,
+} from "@/components/source-pages";
 import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 import { Callout, PageHeader } from "@/components/ui";
 import {
@@ -9,7 +16,8 @@ import {
   SOURCE_WINDOW_DAYS,
 } from "@/lib/admin-sources";
 import { getPublicSupabaseClient } from "@/lib/observatory";
-import { fetchPublicSourceList } from "@/lib/public-sources";
+import { fetchPublicSourceBehavior, fetchPublicSourceList } from "@/lib/public-sources";
+import { formatCount } from "@/lib/format";
 import { countryName, networkTypeLabel } from "@/lib/source-context";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +32,9 @@ export default async function SourcesPage({
 }) {
   const days = parseSourceWindowDays((await searchParams).days);
   const client = getPublicSupabaseClient();
-  const result = client ? await fetchPublicSourceList(client, days) : null;
+  const [result, behavior] = client
+    ? await Promise.all([fetchPublicSourceList(client, days), fetchPublicSourceBehavior(client, days)])
+    : [null, null];
   const windowLabel = days === 1 ? "24 hours" : `${days} days`;
 
   return (
@@ -60,6 +70,25 @@ export default async function SourcesPage({
 
       <MethodologyBanner sourceMode={client ? "supabase" : "mock"} />
       <SourceDisclaimer />
+
+      {behavior === null ? null : behavior.status === "error" ? (
+        <Callout tone="warning" ariaLabel="Source behavior read failure">
+          Source behavior counts could not be read. This is a read failure, not an empty window.
+        </Callout>
+      ) : (
+        <section aria-labelledby="source-behavior-heading" className="space-y-3">
+          <div>
+            <h2 id="source-behavior-heading" className="text-sm font-semibold text-slate-900">
+              How sources behaved
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {formatCount(behavior.data.totalSources)} sources in this window, as seen by one sensor. Not an
+              Internet-wide trend.
+            </p>
+          </div>
+          <BehaviorSummaryPanels summary={behavior.data} />
+        </section>
+      )}
 
       {result === null ? (
         <Callout tone="warning" ariaLabel="Source data unavailable">

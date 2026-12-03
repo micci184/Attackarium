@@ -129,7 +129,8 @@ types, which confirms the sensor; per-source histories let anyone follow one
 sender for 30 days; and if `IP_HASH_SALT` leaked, every published source ID
 could be tested against IPv4 addresses. No address, full hash, payload,
 credential, or per-sensor detail is published, and Remote MCP does not expose
-source profiles.
+source profiles. `public_source_behavior_summary` only counts those same sources
+per bucket, so it adds no new exposure.
 
 **Accepted residual risks:** an actor with at least k source IPs (cloud VMs,
 proxies, botnets) can still plant a path slowly; a large distinctive burst can

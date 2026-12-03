@@ -172,3 +172,139 @@ export async function fetchPublicSourceProfile(
     return { status: "error" };
   }
 }
+
+// -----------------------------------------------------------------------------
+// Behavior summary (public_source_behavior_summary)
+// -----------------------------------------------------------------------------
+
+/** Fixed buckets per dimension, in display order; absent buckets read as 0. */
+export const BEHAVIOR_DIMENSIONS = [
+  {
+    key: "behavior",
+    title: "Strongest behavior",
+    subtitle: "Each source counted once, under the strongest category it showed",
+    buckets: [
+      { key: "cve_candidate", label: "CVE-candidate request", detail: "matched a candidate CVE rule" },
+      { key: "web_attack", label: "Web attack attempt", detail: "injection or traversal pattern" },
+      { key: "credential", label: "Credential attempt", detail: "login or auth on a service" },
+      { key: "path_probe", label: "HTTP path probe", detail: "requested paths only" },
+      { key: "scan_or_other", label: "Scan or unclassified", detail: "connections only" },
+    ],
+  },
+  {
+    key: "persistence",
+    title: "Days active",
+    subtitle: "Distinct UTC days with events in the window",
+    buckets: [
+      { key: "1", label: "1 day" },
+      { key: "2-3", label: "2–3 days" },
+      { key: "4-7", label: "4–7 days" },
+      { key: "8+", label: "8+ days" },
+    ],
+  },
+  {
+    key: "breadth",
+    title: "Services touched",
+    subtitle: "Distinct protocol and port pairs",
+    buckets: [
+      { key: "1", label: "1 service" },
+      { key: "2", label: "2 services" },
+      { key: "3+", label: "3+ services" },
+    ],
+  },
+  {
+    key: "volume",
+    title: "Events sent",
+    subtitle: "Events per source in the window",
+    buckets: [
+      { key: "1", label: "1 event" },
+      { key: "2-9", label: "2–9 events" },
+      { key: "10-99", label: "10–99 events" },
+      { key: "100+", label: "100+ events" },
+    ],
+  },
+] as const;
+
+export type BehaviorDimensionKey = (typeof BEHAVIOR_DIMENSIONS)[number]["key"];
+
+export type BehaviorBucket = {
+  key: string;
+  label: string;
+  detail?: string;
+  sourceCount: number;
+  eventCount: number;
+};
+
+export type BehaviorDimension = {
+  key: BehaviorDimensionKey;
+  title: string;
+  subtitle: string;
+  totalSources: number;
+  buckets: BehaviorBucket[];
+};
+
+export type BehaviorSummary = { totalSources: number; dimensions: BehaviorDimension[] };
+
+const BehaviorRowSchema = z.object({
+  window_days: count,
+  dimension: z.string().max(32),
+  bucket: z.string().max(32),
+  source_count: count,
+  event_count: count,
+});
+
+/**
+ * Rows for one window folded into every fixed bucket, or null when the payload
+ * is unreadable (not an array, or rows present but none valid). Unknown
+ * dimensions or buckets are ignored, never rendered.
+ */
+export function parseBehaviorSummary(rows: unknown, days: SourceWindowDays): BehaviorSummary | null {
+  if (!Array.isArray(rows)) return null;
+  const counts = new Map<string, { sourceCount: number; eventCount: number }>();
+  let valid = 0;
+  for (const row of rows) {
+    const result = BehaviorRowSchema.safeParse(row);
+    if (!result.success) continue;
+    valid += 1;
+    if (result.data.window_days !== days) continue;
+    counts.set(`${result.data.dimension}\u0000${result.data.bucket}`, {
+      sourceCount: result.data.source_count,
+      eventCount: result.data.event_count,
+    });
+  }
+  if (rows.length > 0 && valid === 0) return null;
+
+  const dimensions: BehaviorDimension[] = BEHAVIOR_DIMENSIONS.map((dimension) => {
+    const buckets: BehaviorBucket[] = dimension.buckets.map((bucket) => ({
+      key: bucket.key,
+      label: bucket.label,
+      detail: "detail" in bucket ? bucket.detail : undefined,
+      ...(counts.get(`${dimension.key}\u0000${bucket.key}`) ?? { sourceCount: 0, eventCount: 0 }),
+    }));
+    return {
+      key: dimension.key,
+      title: dimension.title,
+      subtitle: dimension.subtitle,
+      totalSources: buckets.reduce((sum, bucket) => sum + bucket.sourceCount, 0),
+      buckets,
+    };
+  });
+  return { totalSources: dimensions[0].totalSources, dimensions };
+}
+
+export async function fetchPublicSourceBehavior(
+  client: SupabaseClient,
+  days: SourceWindowDays,
+): Promise<SourceRead<BehaviorSummary>> {
+  try {
+    const { data, error } = await client
+      .from("public_source_behavior_summary")
+      .select("window_days, dimension, bucket, source_count, event_count")
+      .eq("window_days", days);
+    if (error) return { status: "error" };
+    const summary = parseBehaviorSummary(data, days);
+    return summary === null ? { status: "error" } : { status: "ok", data: summary };
+  } catch {
+    return { status: "error" };
+  }
+}
