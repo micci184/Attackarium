@@ -17,8 +17,8 @@ insert into public.vulnerabilities (cve_id) values ('CVE-2025-31324');
 create temporary table t_clock on commit drop as
 select pg_catalog.date_trunc('hour', (now() at time zone 'UTC') - interval '1 hour') at time zone 'UTC' as c;
 
--- A (a…): ssh auth at c-2h and an http event with a CVE match (no category)
---         at c-3h -> cve_candidate, 2 services, 2 events.
+-- A (a…): ssh auth and an http event with a CVE match (no category), both
+--         at c-2h so they share a UTC day -> cve_candidate, 2 services, 2 events.
 -- B (b…): http path probe and web attack at c-4h -> web_attack, 2 events.
 -- C (c…): telnet auth at c-2h, c-26h, c-50h -> credential; 1 day in the
 --         1-day window, 3 days in 7/30.
@@ -35,7 +35,7 @@ select v.id::uuid, 'sensor-behav-01', t.c + v.offset_, v.protocol, v.dst_port, v
 from t_clock t
 cross join (values
   ('b4000000-0000-4000-8000-000000000001', interval '-2 hours', 'ssh', 22, 'ssh_login_attempt', 'auth_attempt', repeat('a', 64)),
-  ('b4000000-0000-4000-8000-000000000002', interval '-3 hours', 'http', 80, 'http_probe', null, repeat('a', 64)),
+  ('b4000000-0000-4000-8000-000000000002', interval '-2 hours', 'http', 80, 'http_probe', null, repeat('a', 64)),
   ('b4000000-0000-4000-8000-000000000003', interval '-4 hours', 'http', 80, 'http_probe', 'http_path_probe', repeat('b', 64)),
   ('b4000000-0000-4000-8000-000000000004', interval '-4 hours', 'http', 80, 'http_probe', 'web_attack_attempt', repeat('b', 64)),
   ('b4000000-0000-4000-8000-000000000005', interval '-2 hours', 'telnet', 23, 'telnet_login_attempt', 'auth_attempt', repeat('c', 64)),
