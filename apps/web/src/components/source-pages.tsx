@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { Panel, PanelHeader } from "@/components/ui";
+import { formatCount } from "@/lib/format";
+import type { BehaviorDimension, BehaviorSummary } from "@/lib/public-sources";
 
 /** Shared table frame for the public source pages. */
 export function SourceTable({
@@ -54,5 +56,60 @@ export function SourceDisclaimer() {
       paths sent by fewer than 3 distinct sources are not shown. Country and network
       type are DB-IP Lite estimates (CC BY 4.0) recorded at observation time.
     </p>
+  );
+}
+
+function sharePct(count: number, total: number): string {
+  if (total <= 0) return "0%";
+  const pct = (count / total) * 100;
+  return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
+}
+
+function BehaviorDimensionPanel({ dimension }: { dimension: BehaviorDimension }) {
+  const max = Math.max(...dimension.buckets.map((bucket) => bucket.sourceCount), 1);
+  return (
+    <Panel ariaLabel={dimension.title}>
+      <PanelHeader title={dimension.title} subtitle={dimension.subtitle} />
+      <ol className="space-y-1.5 p-4">
+        {dimension.buckets.map((bucket) => {
+          const widthPct = bucket.sourceCount === 0 ? 0 : Math.max(Math.round((bucket.sourceCount / max) * 100), 3);
+          return (
+            <li
+              key={bucket.key}
+              className="relative overflow-hidden rounded-md border border-slate-200/70 bg-slate-50/70 px-3 py-2"
+            >
+              <div
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 bg-[#632ca6]/10"
+                style={{ width: `${widthPct}%` }}
+              />
+              <div className="relative flex items-center justify-between gap-3 text-xs">
+                <span className="min-w-0 break-words">
+                  <span className="font-medium text-slate-700">{bucket.label}</span>
+                  {bucket.detail ? <span className="ml-1.5 text-slate-500">{bucket.detail}</span> : null}
+                </span>
+                <span className="shrink-0 font-mono font-medium tabular-nums text-slate-900">
+                  {formatCount(bucket.sourceCount)}
+                  <span className="ml-1 font-normal text-slate-500">
+                    ({sharePct(bucket.sourceCount, dimension.totalSources)})
+                  </span>
+                </span>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </Panel>
+  );
+}
+
+/** Source counts per behavior, persistence, breadth, and volume bucket. */
+export function BehaviorSummaryPanels({ summary }: { summary: BehaviorSummary }) {
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      {summary.dimensions.map((dimension) => (
+        <BehaviorDimensionPanel key={dimension.key} dimension={dimension} />
+      ))}
+    </div>
   );
 }

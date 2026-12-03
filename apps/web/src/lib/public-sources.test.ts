@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  fetchPublicSourceBehavior,
   fetchPublicSourceList,
   fetchPublicSourceProfile,
   parsePublicSourceList,
+  parseBehaviorSummary,
   parsePublicSourceProfile,
 } from "./public-sources.ts";
 
@@ -130,5 +132,49 @@ describe("fetchPublicSourceList / fetchPublicSourceProfile", () => {
     assert.equal(calls.length, 0);
     assert.deepEqual(await fetchPublicSourceProfile(client, "aaaaaaaaaaaaaaaa"), { status: "ok", data: null });
     assert.deepEqual(calls.find((c) => c[0] === "eq"), ["eq", "source_id", "aaaaaaaaaaaaaaaa"]);
+  });
+});
+
+describe("parseBehaviorSummary / fetchPublicSourceBehavior", () => {
+  const rows = [
+    { window_days: 7, dimension: "behavior", bucket: "credential", source_count: "4", event_count: 40 },
+    { window_days: 7, dimension: "behavior", bucket: "cve_candidate", source_count: 1, event_count: 2 },
+    { window_days: 7, dimension: "persistence", bucket: "1", source_count: 5, event_count: 42 },
+    { window_days: 7, dimension: "behavior", bucket: "<script>", source_count: 9, event_count: 9 },
+    { window_days: 7, dimension: "made_up", bucket: "1", source_count: 9, event_count: 9 },
+    { window_days: 30, dimension: "behavior", bucket: "credential", source_count: 99, event_count: 99 },
+  ];
+
+  it("fills every fixed bucket, ignores unknown keys and other windows", () => {
+    const summary = parseBehaviorSummary(rows, 7);
+    assert.ok(summary);
+    assert.equal(summary.totalSources, 5);
+    assert.deepEqual(summary.dimensions.map((d) => d.key), ["behavior", "persistence", "breadth", "volume"]);
+    const behavior = summary.dimensions[0];
+    assert.deepEqual(behavior.buckets.map((b) => [b.key, b.sourceCount]), [
+      ["cve_candidate", 1],
+      ["web_attack", 0],
+      ["credential", 4],
+      ["path_probe", 0],
+      ["scan_or_other", 0],
+    ]);
+    assert.equal(summary.dimensions[2].totalSources, 0);
+    assert.ok(summary.dimensions.every((d) => d.buckets.every((b) => !b.label.includes("<"))));
+  });
+
+  it("treats an empty window as zeros and an unreadable payload as null", () => {
+    assert.equal(parseBehaviorSummary([], 1)?.totalSources, 0);
+    assert.equal(parseBehaviorSummary({ rows }, 7), null);
+    assert.equal(parseBehaviorSummary([{ window_days: 7, dimension: "behavior" }], 7), null);
+  });
+
+  it("reads one window from the summary view and reports failures as errors", async () => {
+    const { client, calls } = fakeClient(async () => ({ data: rows, error: null }));
+    const result = await fetchPublicSourceBehavior(client, 7);
+    assert.equal(result.status, "ok");
+    assert.deepEqual(calls[0], ["from", "public_source_behavior_summary"]);
+    assert.deepEqual(calls.find((c) => c[0] === "eq"), ["eq", "window_days", 7]);
+    const failed = fakeClient(async () => ({ data: null, error: { message: "boom" } }));
+    assert.deepEqual(await fetchPublicSourceBehavior(failed.client, 7), { status: "error" });
   });
 });
