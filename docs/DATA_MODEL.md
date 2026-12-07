@@ -123,6 +123,7 @@ switch.
 
 - `attack_events(observed_at DESC)`, `(sensor_id, observed_at DESC)`, `(protocol, observed_at DESC)`, `(dst_port, observed_at DESC)`.
 - Unique `attack_events(id)` to support idempotent upsert.
+- `attack_events((date_trunc('hour', observed_at at time zone 'UTC') at time zone 'UTC'))`: the UTC hour that `public_events` publishes as `observed_at`, so bounded public reads (last 24 or 48 hours, the first observed day) are index range scans instead of scans of every retained event.
 - `detections(event_id)`, `(rule_id, created_at DESC)`, and `event_cve_matches(cve_id)`, `(event_id)`, `(detection_id)`.
 - `epss_daily_scores` primary key `(cve_id, score_date)` also indexes the foreign key to `vulnerabilities`; `epss_daily_scores(score_date DESC)` supports date-range and retention queries.
 - `daily_stats(date_utc DESC)`, `(sensor_id, date_utc DESC)`.
