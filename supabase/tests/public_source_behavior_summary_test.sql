@@ -106,6 +106,16 @@ insert into t_expected values
   (30, 'volume', '2-9', 3, 7),
   (30, 'volume', '10-99', 1, 12);
 
+-- 0. The views read the snapshot: nothing is listed until it is rebuilt, and
+-- the maintenance run rebuilds it.
+do $$
+begin
+  if exists (select 1 from public.public_sources) or exists (select 1 from public.public_source_behavior_summary) then
+    raise exception 'views listed sources before the snapshot was built';
+  end if;
+end $$;
+select * from public.run_observation_maintenance(now(), 30);
+
 -- 1. Exact rows: classification order, buckets, windows, cutoff, hashless.
 do $$
 declare
@@ -152,7 +162,7 @@ begin
   if (select pg_catalog.array_agg(column_name::text order by ordinal_position)
       from information_schema.columns
       where table_schema = 'public' and table_name = 'public_source_behavior_summary')
-     is distinct from array['window_days', 'dimension', 'bucket', 'source_count', 'event_count'] then
+     is distinct from array['window_days', 'dimension', 'bucket', 'source_count', 'event_count', 'window_end'] then
     raise exception 'unexpected public_source_behavior_summary columns';
   end if;
   if not exists (
@@ -168,16 +178,73 @@ begin
   end if;
 end $$;
 
--- 4. anon reads the summary but still cannot read attack_events.
+-- 4. Every row carries the cutoff it was built for.
+do $$
+begin
+  if exists (select 1 from public.public_source_behavior_summary s, t_clock t where s.window_end is distinct from t.c)
+     or exists (select 1 from public.public_sources s, t_clock t where s.window_end is distinct from t.c) then
+    raise exception 'window_end is not the publication cutoff';
+  end if;
+end $$;
+
+-- 5. A rebuild replaces the snapshot: a new publishable event shows up only
+-- after it, and a rebuild for a later clock moves window_end and drops sources
+-- that left the window.
+insert into public.attack_events (id, sensor_id, observed_at, protocol, dst_port, event_type, attack_category, src_ip_hash)
+select 'b4000000-0000-4000-8000-0000000000aa', 'sensor-behav-01', t.c - interval '7 hours', 'ftp', 21,
+  'ftp_login_attempt', 'auth_attempt', repeat('9', 64)
+from t_clock t;
+do $$
+declare
+  n integer;
+begin
+  if exists (select 1 from public.public_sources where source_id = repeat('9', 16)) then
+    raise exception 'snapshot changed without a rebuild';
+  end if;
+  n := public.rebuild_source_window_snapshot(now());
+  if n <> 6 + 6 + 7 or not exists (
+    select 1 from public.public_sources where window_days = 1 and source_id = repeat('9', 16)
+  ) then
+    raise exception 'rebuild did not pick up the new event (% rows)', n;
+  end if;
+  perform public.rebuild_source_window_snapshot(now() + interval '2 days');
+  if exists (select 1 from public.public_sources where window_days = 1 and source_id = repeat('a', 16))
+     or exists (select 1 from public.public_sources s, t_clock t
+                where s.window_end is distinct from t.c + interval '2 days') then
+    raise exception 'rebuild for a later clock kept stale rows';
+  end if;
+  begin
+    perform public.rebuild_source_window_snapshot(null);
+    raise exception 'rebuild accepted a NULL clock';
+  exception
+    when invalid_parameter_value then null;
+  end;
+  perform public.rebuild_source_window_snapshot(now());
+end $$;
+
+-- 6. anon reads the views but not the snapshot table or the rebuild function.
 set local role anon;
 do $$
 begin
-  if (select count(*) from public.public_source_behavior_summary) <> 35 then
+  if (select count(*) from public.public_source_behavior_summary) = 0
+     or (select count(*) from public.public_sources) <> 19 then
     raise exception 'anon could not read the behavior summary';
   end if;
   begin
     perform 1 from public.attack_events;
     raise exception 'SECURITY FAILURE: anon read attack_events';
+  exception
+    when insufficient_privilege then null;
+  end;
+  begin
+    perform 1 from public.source_window_snapshot;
+    raise exception 'SECURITY FAILURE: anon read source_window_snapshot';
+  exception
+    when insufficient_privilege then null;
+  end;
+  begin
+    perform public.rebuild_source_window_snapshot(now());
+    raise exception 'SECURITY FAILURE: anon rebuilt the snapshot';
   exception
     when insufficient_privilege then null;
   end;

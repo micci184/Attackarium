@@ -34,6 +34,8 @@ export const PublicSourceRowSchema = z.object({
   candidate_cve_event_count: count,
   src_country: nullableText,
   src_network_type: nullableText,
+  /** Publication cutoff the precomputed snapshot was built for. */
+  window_end: timestamp.optional(),
 });
 
 export type PublicSourceRow = z.infer<typeof PublicSourceRowSchema>;
@@ -101,7 +103,7 @@ export const PublicSourceProfileSchema = z.object({
 export type PublicSourceProfile = z.infer<typeof PublicSourceProfileSchema>;
 
 const LIST_COLUMNS =
-  "source_id, first_seen, last_seen, active_days, event_count, service_count, protocols, dst_ports, candidate_cve_event_count, src_country, src_network_type";
+  "source_id, first_seen, last_seen, active_days, event_count, service_count, protocols, dst_ports, candidate_cve_event_count, src_country, src_network_type, window_end";
 
 /**
  * Valid rows, or null when the payload is unreadable: not an array, or a
