@@ -72,7 +72,7 @@ export function VolumeChart({
             role="region"
             aria-label={`${heading} chart`}
             tabIndex={0}
-            className="overflow-x-auto pb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6]"
+            className="overflow-x-auto pb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
           >
             <div className="relative" style={{ minWidth: `${Math.max(series.length * 30, 320)}px` }}>
               {/* Subtle horizontal reference lines */}

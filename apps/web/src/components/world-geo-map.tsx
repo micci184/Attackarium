@@ -29,14 +29,19 @@ const SCALE_COLORS = [
   "#632ca6", // peak
 ] as const;
 
-function getFillColor(count: number, maxCount: number): string {
-  if (count <= 0 || maxCount <= 0) return SCALE_COLORS[0];
+/** Upper bound of each colored band as a share of the largest count. */
+const BAND_UPPER_RATIOS = [0.2, 0.4, 0.65, 0.85, 1] as const;
+
+/** Index into SCALE_COLORS: 0 for no observations, then bands 1..5. */
+function bandIndex(count: number, maxCount: number): number {
+  if (count <= 0 || maxCount <= 0) return 0;
   const ratio = count / maxCount;
-  if (ratio <= 0.2) return SCALE_COLORS[1];
-  if (ratio <= 0.4) return SCALE_COLORS[2];
-  if (ratio <= 0.65) return SCALE_COLORS[3];
-  if (ratio <= 0.85) return SCALE_COLORS[4];
-  return SCALE_COLORS[5];
+  const band = BAND_UPPER_RATIOS.findIndex((upper) => ratio <= upper);
+  return band === -1 ? SCALE_COLORS.length - 1 : band + 1;
+}
+
+function getFillColor(count: number, maxCount: number): string {
+  return SCALE_COLORS[bandIndex(count, maxCount)];
 }
 
 interface InspectedRegion {
@@ -90,6 +95,9 @@ export function WorldGeoMap({
   const minShown = Math.min(
     ...[...data.countries, ...data.markers].map((r) => r.count).filter((count) => count > 0),
   );
+  // The legend starts at the band of the smallest shown count, so each swatch
+  // sits next to the counts it colors.
+  const legendColors = SCALE_COLORS.slice(bandIndex(minShown, data.maxCount));
 
   const togglePinned = (region: InspectedRegion) => {
     setPinned((curr) => (curr?.code === region.code ? null : region));
@@ -279,7 +287,7 @@ export function WorldGeoMap({
               {minShown.toLocaleString("en-US")}
             </span>
             <div className="flex items-center gap-0.5" aria-hidden="true">
-              {SCALE_COLORS.slice(1).map((color) => (
+              {legendColors.map((color) => (
                 <span
                   key={color}
                   className="h-2.5 w-5 first:rounded-l-sm last:rounded-r-sm"
