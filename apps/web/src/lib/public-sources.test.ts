@@ -22,6 +22,7 @@ const row = {
   candidate_cve_event_count: 1,
   src_country: "US",
   src_network_type: "cloud",
+  window_end: "2026-12-02T05:00:00+00:00",
 };
 
 const profile = {
@@ -81,6 +82,8 @@ describe("parsePublicSourceList / parsePublicSourceProfile", () => {
     assert.deepEqual(parsePublicSourceList([]), []);
     assert.equal(parsePublicSourceList({ rows: [] }), null);
     assert.equal(parsePublicSourceList([{ ...row, event_count: null }]), null);
+    assert.equal(parsePublicSourceList([row])?.[0]?.window_end, row.window_end);
+    assert.equal(parsePublicSourceList([{ ...row, window_end: "not a time" }]), null);
   });
 
   it("accepts a NULL (uncommon) path and rejects malformed profiles", () => {

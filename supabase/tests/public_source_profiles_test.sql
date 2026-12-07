@@ -69,6 +69,9 @@ insert into public.event_cve_matches (event_id, cve_id, detection_id, match_type
 values ('b3000000-0000-4000-8000-000000000002', 'CVE-2025-31324',
         'b3000000-0000-4000-8000-0000000000d1', 'candidate_cve', 0.7, 'r');
 
+-- The list reads the snapshot the 15-minute maintenance rebuilds.
+select public.rebuild_source_window_snapshot(now());
+
 -- 1. Source list.
 do $$
 declare

@@ -25,6 +25,17 @@ export const dynamic = "force-dynamic";
 /** Ports shown per row; the count of the rest is shown, never hidden. */
 const PORT_PREVIEW = 12;
 
+/** The newest snapshot cutoff among the rows, or null before the first snapshot. */
+function latestWindowEnd(rows: { window_end?: string }[]): string | null {
+  let latest: string | null = null;
+  for (const row of rows) {
+    if (row.window_end && (latest === null || Date.parse(row.window_end) > Date.parse(latest))) {
+      latest = row.window_end;
+    }
+  }
+  return latest;
+}
+
 export default async function SourcesPage({
   searchParams,
 }: {
@@ -35,6 +46,7 @@ export default async function SourcesPage({
   const [result, behavior] = client
     ? await Promise.all([fetchPublicSourceList(client, days), fetchPublicSourceBehavior(client, days)])
     : [null, null];
+  const windowEnd = result?.status === "ok" ? latestWindowEnd(result.data) : null;
   const windowLabel = days === 1 ? "24 hours" : `${days} days`;
 
   return (
@@ -90,6 +102,12 @@ export default async function SourcesPage({
         </section>
       )}
 
+      {windowEnd ? (
+        <p className="text-xs text-slate-500">
+          Window ends <FormattedTime iso={windowEnd} variant="short" />
+        </p>
+      ) : null}
+
       {result === null ? (
         <Callout tone="warning" ariaLabel="Source data unavailable">
           Source profiles are not available in the synthetic preview.
@@ -101,7 +119,7 @@ export default async function SourcesPage({
       ) : (
         <SourceTable
           title="Sources"
-          subtitle={`${result.data.length} shown · window ends at the publication cutoff`}
+          subtitle={`${result.data.length} shown · refreshed every 15 minutes`}
           columns={7}
           empty="No sources observed in this window."
           head={
