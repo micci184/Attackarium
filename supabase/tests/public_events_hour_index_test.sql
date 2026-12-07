@@ -1,0 +1,51 @@
+-- =============================================================================
+-- Attackarium — bounded public_events reads use the hour expression index
+-- =============================================================================
+\set ON_ERROR_STOP on
+
+begin;
+
+insert into public.sensors (id, name, type, region, is_active)
+values ('sensor-houridx-01', 'Hour Index Sensor', 'combined', 'us-east-1', true);
+
+insert into public.attack_events (id, sensor_id, observed_at, protocol, dst_port, event_type)
+select gen_random_uuid(), 'sensor-houridx-01', now() - (g * interval '1 minute'), 'ssh', 22, 'ssh_login_attempt'
+from generate_series(1, 5000) as g;
+
+analyze public.attack_events;
+
+-- 1. The index exists and matches the view's observed_at expression.
+do $$
+begin
+  if not exists (
+    select 1 from pg_indexes
+    where schemaname = 'public' and indexname = 'attack_events_observed_hour_idx'
+  ) then
+    raise exception 'attack_events_observed_hour_idx is missing';
+  end if;
+end $$;
+
+-- 2. As anon, a bounded read of public_events uses the index (no seq scan).
+set local role anon;
+set local enable_seqscan = off;
+
+do $$
+declare
+  v_plan text := '';
+  v_line text;
+begin
+  for v_line in
+    execute 'explain (costs off) select * from public.public_events
+             where observed_at >= now() - interval ''48 hours''
+             order by observed_at desc limit 12'
+  loop
+    v_plan := v_plan || v_line || E'\n';
+  end loop;
+  if v_plan !~ 'attack_events_observed_hour_idx' then
+    raise exception 'bounded public_events read does not use the hour index:%', E'\n' || v_plan;
+  end if;
+end $$;
+
+reset role;
+
+rollback;
