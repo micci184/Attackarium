@@ -12,6 +12,12 @@ interface WorldGeoMapProps {
   unitLabel?: string;
   /** Text under the map (methodology or attribution). */
   footnote?: React.ReactNode;
+  /**
+   * What a gray (zero) region means, shown when it is hovered and in the
+   * legend, e.g. "fewer than 3 sources or none". Gray regions are not
+   * selectable.
+   */
+  emptyRegionNote?: string;
 }
 
 const SCALE_COLORS = [
@@ -39,13 +45,17 @@ interface InspectedRegion {
   count: number;
 }
 
+const EMPTY_FILL = SCALE_COLORS[0];
+
 export function WorldGeoMap({
   data,
   title = "Observed Source Regions (GeoIP Estimate)",
   subtitle = "Country/region-level choropleth heatmap (raw IPs and exact coordinates are never exposed)",
   unitLabel = "events",
   footnote = "GeoIP approximation only (includes proxies and VPS hosts; does not identify who is behind a source)",
+  emptyRegionNote,
 }: WorldGeoMapProps) {
+  const emptyNote = emptyRegionNote ?? `no ${unitLabel} observed`;
   const [hovered, setHovered] = useState<InspectedRegion | null>(null);
   const [pinned, setPinned] = useState<InspectedRegion | null>(null);
 
@@ -77,6 +87,9 @@ export function WorldGeoMap({
   }
 
   const activeRegion = hovered ?? pinned;
+  const minShown = Math.min(
+    ...[...data.countries, ...data.markers].map((r) => r.count).filter((count) => count > 0),
+  );
 
   const togglePinned = (region: InspectedRegion) => {
     setPinned((curr) => (curr?.code === region.code ? null : region));
@@ -110,7 +123,18 @@ export function WorldGeoMap({
             aria-live="polite"
             className="flex h-7 items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 font-mono text-[11px] tabular-nums text-slate-700"
           >
-            {activeRegion ? (
+            {activeRegion && activeRegion.count === 0 ? (
+              <>
+                <span translate="no" className="font-semibold text-slate-600">
+                  {activeRegion.code}
+                </span>
+                <span className="max-w-[140px] truncate font-sans text-slate-600">
+                  {activeRegion.name}
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="font-sans text-slate-500">{emptyNote}</span>
+              </>
+            ) : activeRegion ? (
               <>
                 <span translate="no" className="font-semibold text-[#632ca6]">
                   {activeRegion.code}
@@ -136,7 +160,7 @@ export function WorldGeoMap({
               </>
             ) : (
               <span className="font-sans text-slate-500">
-                Hover, click, or focus a region to inspect
+                Hover or select a colored country
               </span>
             )}
           </div>
@@ -146,8 +170,8 @@ export function WorldGeoMap({
       <div className="bg-[#fafbfd] p-3 sm:p-4">
         <svg
           viewBox="0 0 880 420"
-          role="img"
-          aria-label="World choropleth map showing approximate observed source regions"
+          role="group"
+          aria-label={`World map of ${unitLabel} by country. Colored countries are buttons; select one to keep its count shown.`}
           className="h-auto w-full select-none"
         >
           <g>
@@ -160,6 +184,23 @@ export function WorldGeoMap({
                 name: country.name,
                 count: country.count,
               };
+              if (country.count <= 0) {
+                // Not selectable: hover only explains why it is gray. Hidden
+                // from assistive technology, which gets the colored countries.
+                return (
+                  <path
+                    key={`${country.id}:${index}`}
+                    d={country.d}
+                    fill={isSelected ? "#dfe3ea" : fill}
+                    stroke={isSelected ? "#94a3b8" : "#ffffff"}
+                    strokeWidth={isSelected ? 1 : 0.6}
+                    className="cursor-help"
+                    aria-hidden="true"
+                    onMouseEnter={() => setHovered(region)}
+                    onMouseLeave={() => setHovered(null)}
+                  />
+                );
+              }
               return (
                 <path
                   key={`${country.id}:${index}`}
@@ -167,10 +208,10 @@ export function WorldGeoMap({
                   fill={fill}
                   stroke={isSelected ? "#431a75" : "#ffffff"}
                   strokeWidth={isSelected ? 1.2 : 0.6}
-                  className="cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#632ca6]"
-                  role={country.count > 0 ? "button" : undefined}
-                  aria-pressed={country.count > 0 ? isPinned : undefined}
-                  tabIndex={country.count > 0 ? 0 : -1}
+                  className="cursor-pointer transition-colors hover:brightness-95 focus-visible:outline-2 focus-visible:outline-[#632ca6]"
+                  role="button"
+                  aria-pressed={isPinned}
+                  tabIndex={0}
                   aria-label={`${country.name} (${country.code}): ${country.count} ${unitLabel}`}
                   onClick={() => togglePinned(region)}
                   onKeyDown={(e) => handleRegionKeyDown(e, region)}
@@ -223,21 +264,33 @@ export function WorldGeoMap({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5 text-[11px] text-slate-500">
-        <div className="flex items-center gap-2">
-          <span className="capitalize">{unitLabel}:</span>
-          <span className="font-mono tabular-nums text-slate-700">0</span>
-          <div className="flex items-center gap-0.5" aria-hidden="true">
-            {SCALE_COLORS.map((color) => (
-              <span
-                key={color}
-                className="h-2.5 w-5 first:rounded-l-sm last:rounded-r-sm"
-                style={{ backgroundColor: color }}
-              />
-            ))}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-5 rounded-sm border border-slate-300"
+              style={{ backgroundColor: EMPTY_FILL }}
+            />
+            <span>Gray: {emptyNote}</span>
           </div>
-          <span className="font-mono tabular-nums text-slate-700">
-            {data.maxCount.toLocaleString("en-US")}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="capitalize">{unitLabel}:</span>
+            <span className="font-mono tabular-nums text-slate-700">
+              {minShown.toLocaleString("en-US")}
+            </span>
+            <div className="flex items-center gap-0.5" aria-hidden="true">
+              {SCALE_COLORS.slice(1).map((color) => (
+                <span
+                  key={color}
+                  className="h-2.5 w-5 first:rounded-l-sm last:rounded-r-sm"
+                  style={{ backgroundColor: color }}
+                />
+              ))}
+            </div>
+            <span className="font-mono tabular-nums text-slate-700">
+              {data.maxCount.toLocaleString("en-US")}
+            </span>
+          </div>
         </div>
         <span>{footnote}</span>
       </div>

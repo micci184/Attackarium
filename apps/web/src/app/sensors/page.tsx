@@ -209,7 +209,12 @@ export default async function SensorsPage() {
           subtitle="Internal host logs are excluded from public status records"
         />
 
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Coverage and status intervals table"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6]"
+        >
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">

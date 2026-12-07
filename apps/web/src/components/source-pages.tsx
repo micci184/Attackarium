@@ -22,7 +22,12 @@ export function SourceTable({
   return (
     <Panel>
       <PanelHeader title={title} subtitle={subtitle} />
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label={`${title} table`}
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6]"
+      >
         <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
           <thead className="bg-slate-50 text-slate-600">{head}</thead>
           <tbody className="divide-y divide-slate-100">
