@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { retryOnStatementTimeout } from "./postgrest-retry.ts";
 import {
   MOCK_CVE_MATCHES,
   MOCK_DAILY_STATS,
@@ -473,11 +474,17 @@ export async function getOverviewData(): Promise<OverviewData> {
     sourceContext1d,
   ] = await Promise.all([
     client.from("public_sensors").select("*").order("created_at", { ascending: true }),
-    client
-      .from("public_events")
-      .select("*")
-      .order("observed_at", { ascending: false })
-      .limit(12),
+    // Bounded so the hour index applies; an unbounded newest-first read scans
+    // every retained event (the security-barrier view cannot use the index for
+    // ORDER BY ... LIMIT alone).
+    retryOnStatementTimeout(() =>
+      client
+        .from("public_events")
+        .select("*")
+        .gte("observed_at", since48h)
+        .order("observed_at", { ascending: false })
+        .limit(12),
+    ),
     client
       .from("public_sensor_status_events")
       .select("id, sensor_id, status, started_at, ended_at")
@@ -490,16 +497,18 @@ export async function getOverviewData(): Promise<OverviewData> {
       .gte("first_seen_at", since24h)
       .order("total_count", { ascending: false })
       .limit(20),
-    client
-      .from("public_events")
-      .select(
-        "protocol, http_method, http_path_redacted, received_at",
-        { count: "exact" },
-      )
-      .gte("observed_at", since24h)
-      .lte("observed_at", new Date(currentHourMs + HOUR_MS - 1).toISOString())
-      .order("observed_at", { ascending: false })
-      .limit(SAMPLE_EVENT_LIMIT),
+    retryOnStatementTimeout(() =>
+      client
+        .from("public_events")
+        .select(
+          "protocol, http_method, http_path_redacted, received_at",
+          { count: "exact" },
+        )
+        .gte("observed_at", since24h)
+        .lte("observed_at", new Date(currentHourMs + HOUR_MS - 1).toISOString())
+        .order("observed_at", { ascending: false })
+        .limit(SAMPLE_EVENT_LIMIT),
+    ),
     fetchAllRows(
       (from, to) =>
         client
@@ -526,10 +535,12 @@ export async function getOverviewData(): Promise<OverviewData> {
       .select("*")
       .order("matched_event_count", { ascending: false })
       .limit(VULNERABILITY_CONTEXT_LIMIT),
+    // First observed UTC day from the daily rollup (kept for a year) instead of
+    // an oldest-first scan of every retained event.
     client
-      .from("public_events")
-      .select("observed_at")
-      .order("observed_at", { ascending: true })
+      .from("public_daily_stats")
+      .select("date_utc")
+      .order("date_utc", { ascending: true })
       .limit(1),
     fetchSourceContext(client, 1),
   ]);
@@ -542,7 +553,7 @@ export async function getOverviewData(): Promise<OverviewData> {
   if (cveMatchesRes.error) throw new Error(`public_event_cve_matches query failed: ${cveMatchesRes.error.message}`);
   if (vulnsRes.error) throw new Error(`public_vulnerabilities query failed: ${vulnsRes.error.message}`);
   if (earliestEventRes.error) {
-    throw new Error(`public_events earliest query failed: ${earliestEventRes.error.message}`);
+    throw new Error(`public_daily_stats earliest query failed: ${earliestEventRes.error.message}`);
   }
 
   const parsedSensors = z.array(PublicSensorSchema).parse(sensorsRes.data ?? []);
@@ -606,7 +617,7 @@ export async function getOverviewData(): Promise<OverviewData> {
   }));
 
   const historyStartedAt = earliestTimestamp([
-    ...(earliestEventRes.data ?? []).map((row) => String(row.observed_at)),
+    ...(earliestEventRes.data ?? []).map((row) => `${String(row.date_utc)}T00:00:00.000Z`),
     ...hourRows.map((row) => row.bucket_start),
   ]);
   const hasPriorWindowBaseline =
@@ -780,17 +791,19 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
             "public_event_aggregates",
           )
         : Promise.resolve({ rows: [] as Array<z.infer<typeof HourAggregateSchema>>, complete: true }),
-      client
-        .from("public_events")
-        .select("*", { count: "exact" })
-        .gte("observed_at", sinceIso)
-        .order("observed_at", { ascending: false })
-        .limit(SAMPLE_EVENT_LIMIT),
+      retryOnStatementTimeout(() =>
+        client
+          .from("public_events")
+          .select("*", { count: "exact" })
+          .gte("observed_at", sinceIso)
+          .order("observed_at", { ascending: false })
+          .limit(SAMPLE_EVENT_LIMIT),
+      ),
       client.from("public_sensors").select("id", { count: "exact", head: true }),
       client
-        .from("public_events")
-        .select("observed_at")
-        .order("observed_at", { ascending: true })
+        .from("public_daily_stats")
+        .select("date_utc")
+        .order("date_utc", { ascending: true })
         .limit(1),
       client
         .from("public_sensor_status_events")
@@ -813,7 +826,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
 
     if (eventsRes.error) throw new Error(`public_events trends query failed: ${eventsRes.error.message}`);
     if (sensorsRes.error) throw new Error(`public_sensors count failed: ${sensorsRes.error.message}`);
-    if (oldestRes.error) throw new Error(`public_events history query failed: ${oldestRes.error.message}`);
+    if (oldestRes.error) throw new Error(`public_daily_stats history query failed: ${oldestRes.error.message}`);
     if (statusRes.error) throw new Error(`public_sensor_status_events query failed: ${statusRes.error.message}`);
     if (cveMatchesRes.error) throw new Error(`public_event_cve_matches trends query failed: ${cveMatchesRes.error.message}`);
     if (vulnsRes.error) throw new Error(`public_vulnerabilities trends query failed: ${vulnsRes.error.message}`);
@@ -828,10 +841,10 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     registeredSensorCount = sensorsRes.count ?? 0;
     eventMatchCount = eventsRes.count ?? recentEvents.length;
     const oldest = z
-      .array(z.object({ observed_at: z.string() }))
+      .array(z.object({ date_utc: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }))
       .parse(oldestRes.data ?? []);
     historyStartedAt = earliestTimestamp([
-      oldest[0]?.observed_at,
+      oldest[0] ? `${oldest[0].date_utc}T00:00:00.000Z` : null,
       dailyStats[0] ? `${dailyStats[0].date_utc}T00:00:00.000Z` : null,
     ]);
   }
@@ -1037,7 +1050,7 @@ export async function getPaginatedEvents(options: {
     query = query.eq("cve_id", cveFilter);
   }
 
-  const { data, count, error } = await query;
+  const { data, count, error } = await retryOnStatementTimeout(() => query);
   if (error) throw new Error(`public_events paginated query failed: ${error.message}`);
 
   const totalCount = count ?? 0;

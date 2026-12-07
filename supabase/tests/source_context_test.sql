@@ -287,7 +287,8 @@ begin
       end if;
     end loop;
     if has_table_privilege(v_role, 'public.source_context_daily_counts', 'SELECT')
-       or has_table_privilege(v_role, 'public.source_context_window_counts', 'SELECT') then
+       or has_table_privilege(v_role, 'public.source_context_window_counts', 'SELECT')
+       or has_table_privilege(v_role, 'public.source_context_daily_sources', 'SELECT') then
       raise exception 'SECURITY FAILURE: % can select a private source-context table', v_role;
     end if;
     if not has_table_privilege(v_role, 'public.public_source_context', 'SELECT') then
@@ -328,6 +329,46 @@ begin
     where window_days = 1 and dimension_key = 'US'
   ) then
     raise exception 'run_observation_maintenance did not rebuild source context';
+  end if;
+end $$;
+
+-- 9. The per-day source set: windows read it (not events), hashless events
+--    count as events but not sources, and days past 31 are pruned.
+do $$
+declare
+  r record;
+begin
+  if (select count(*) from public.source_context_daily_sources
+      where date_utc = date '2026-11-24' and dimension = 'country' and src_ip_hash = 'hash-d') <> 2 then
+    raise exception 'source d should have a JP row and an unknown row on 11-24';
+  end if;
+
+  -- An event added without a rebuild does not change the windows.
+  insert into public.attack_events (id, sensor_id, observed_at, protocol, dst_port, event_type, src_ip_hash)
+  values ('e5000000-0000-4000-8000-000000000011', 'sensor-srcctx-01', timestamptz '2026-11-23 12:00:00+00',
+          'ssh', 22, 'ssh_login_attempt', null);
+  perform public.rebuild_source_context_windows(timestamptz '2026-11-25 01:30:00+00');
+  select * into strict r from public.source_context_window_counts
+  where window_days = 7 and dimension = 'country' and dimension_key = 'total';
+  if r.event_count <> 9 or r.unique_source_count <> 7 then
+    raise exception '7-day total before the daily rebuild wrong: %', row_to_json(r);
+  end if;
+
+  perform public.rollup_source_context(timestamptz '2026-11-25 01:30:00+00', 8);
+  select * into strict r from public.source_context_window_counts
+  where window_days = 7 and dimension = 'country' and dimension_key = 'total';
+  if r.event_count <> 10 or r.unique_source_count <> 7 then
+    raise exception 'hashless event not counted as an event only: %', row_to_json(r);
+  end if;
+
+  insert into public.source_context_daily_sources (date_utc, dimension, dimension_key, src_ip_hash, event_count)
+  values (date '2026-10-20', 'country', 'US', 'hash-old', 1);
+  perform public.rebuild_source_context_daily_counts(date '2026-11-24', timestamptz '2026-11-25 01:30:00+00');
+  if exists (select 1 from public.source_context_daily_sources where date_utc < date '2026-10-25') then
+    raise exception 'per-day source rows older than 31 days were kept';
+  end if;
+  if not exists (select 1 from public.source_context_daily_sources where date_utc = date '2026-11-20') then
+    raise exception 'bounded rebuild dropped a retained day';
   end if;
 end $$;
 
