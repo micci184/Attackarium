@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Metadata, Viewport } from "next";
 import { NavHeader } from "@/components/nav-header";
 import { PrivacyAnalytics } from "@/components/privacy-analytics";
@@ -52,7 +53,13 @@ export default function RootLayout({
                   </span>
                   <span className="text-slate-500">
                     Observations reflect unsolicited sensor probes only and do not prove
-                    successful exploitation.
+                    successful exploitation.{" "}
+                    <Link
+                      href="/about"
+                      className="rounded font-medium text-[#632ca6] hover:text-[#4e2185] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#632ca6]"
+                    >
+                      About this data
+                    </Link>
                   </span>
                 </div>
               </footer>
