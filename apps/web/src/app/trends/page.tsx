@@ -9,7 +9,7 @@ import { VolumeChart } from "@/components/volume-chart";
 import { SourceContextPanels } from "@/components/source-context-panels";
 import { seriesHasLeadingGap, parseTrendPeriod, trendPeriodLabel } from "@/lib/dashboard-metrics";
 import { formatCount, formatUtcDateTime } from "@/lib/format";
-import { getTrendsData } from "@/lib/observatory";
+import { getCachedTrendsData } from "@/lib/cached-observatory";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ interface TrendsPageProps {
 export default async function TrendsPage({ searchParams }: TrendsPageProps) {
   const params = await searchParams;
   const period = parseTrendPeriod(params.period);
-  const data = await getTrendsData(period);
+  const data = await getCachedTrendsData(period);
 
   const maxProto = Math.max(...data.protocolTotals.map((p) => p.count), 1);
   const maxPort = Math.max(...data.portTotals.map((p) => p.count), 1);

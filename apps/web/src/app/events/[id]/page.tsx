@@ -18,7 +18,7 @@ import {
   resolveDisplayCategory,
   safeDisplayText,
 } from "@/lib/format";
-import { getEventDetail } from "@/lib/observatory";
+import { getCachedEventDetail } from "@/lib/cached-observatory";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +28,7 @@ interface EventDetailPageProps {
 
 export default async function EventDetailPage({ params }: EventDetailPageProps) {
   const { id } = await params;
-  const detail = await getEventDetail(id);
+  const detail = await getCachedEventDetail(id);
 
   if (!detail.event) {
     notFound();
