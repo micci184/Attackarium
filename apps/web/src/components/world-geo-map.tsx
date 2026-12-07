@@ -44,6 +44,29 @@ function getFillColor(count: number, maxCount: number): string {
   return SCALE_COLORS[bandIndex(count, maxCount)];
 }
 
+/**
+ * Legend swatches from the band of the smallest shown count up to the top
+ * band, each sized by the share of the minShown..maxCount range it covers, so
+ * swatch boundaries sit where the fill colors actually change.
+ */
+function legendBandWidths(
+  minShown: number,
+  maxCount: number,
+): { color: string; share: number }[] {
+  const first = bandIndex(minShown, maxCount);
+  if (first === 0) return [];
+  const minRatio = Math.min(minShown / maxCount, 1);
+  const span = 1 - minRatio;
+  if (span <= 0) return [{ color: SCALE_COLORS[first], share: 1 }];
+  return BAND_UPPER_RATIOS.slice(first - 1).map((upper, offset) => {
+    const lower = first - 2 + offset < 0 ? 0 : BAND_UPPER_RATIOS[first - 2 + offset];
+    return {
+      color: SCALE_COLORS[first + offset],
+      share: (upper - Math.max(lower, minRatio)) / span,
+    };
+  });
+}
+
 interface InspectedRegion {
   code: string;
   name: string;
@@ -95,9 +118,9 @@ export function WorldGeoMap({
   const minShown = Math.min(
     ...[...data.countries, ...data.markers].map((r) => r.count).filter((count) => count > 0),
   );
-  // The legend starts at the band of the smallest shown count, so each swatch
-  // sits next to the counts it colors.
-  const legendColors = SCALE_COLORS.slice(bandIndex(minShown, data.maxCount));
+  // The legend starts at the band of the smallest shown count, and each swatch
+  // is as wide as the part of the range its color covers.
+  const legendBands = legendBandWidths(minShown, data.maxCount);
 
   const togglePinned = (region: InspectedRegion) => {
     setPinned((curr) => (curr?.code === region.code ? null : region));
@@ -286,12 +309,12 @@ export function WorldGeoMap({
             <span className="font-mono tabular-nums text-slate-700">
               {minShown.toLocaleString("en-US")}
             </span>
-            <div className="flex items-center gap-0.5" aria-hidden="true">
-              {legendColors.map((color) => (
+            <div className="flex h-2.5 w-28 overflow-hidden rounded-sm" aria-hidden="true">
+              {legendBands.map(({ color, share }) => (
                 <span
                   key={color}
-                  className="h-2.5 w-5 first:rounded-l-sm last:rounded-r-sm"
-                  style={{ backgroundColor: color }}
+                  className="h-full"
+                  style={{ backgroundColor: color, flexGrow: share, flexBasis: 0 }}
                 />
               ))}
             </div>
