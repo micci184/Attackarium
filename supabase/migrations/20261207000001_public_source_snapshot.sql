@@ -63,6 +63,10 @@ begin
   end if;
   v_cutoff := pg_catalog.date_trunc('hour', (p_now at time zone 'UTC') - interval '1 hour') at time zone 'UTC';
 
+  -- Same lock as the other rollups: a direct call never interleaves with the
+  -- maintenance run's delete and insert.
+  perform pg_catalog.pg_advisory_xact_lock(8217001);
+
   delete from public.source_window_snapshot;
 
   insert into public.source_window_snapshot (

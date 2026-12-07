@@ -213,6 +213,14 @@ begin
                 where s.window_end is distinct from t.c + interval '2 days') then
     raise exception 'rebuild for a later clock kept stale rows';
   end if;
+  -- The rebuild takes the shared maintenance lock (this transaction already
+  -- holds it from the maintenance run, so check the definition).
+  if strpos(
+       (select prosrc from pg_catalog.pg_proc
+        where oid = 'public.rebuild_source_window_snapshot(timestamptz)'::regprocedure),
+       'pg_advisory_xact_lock(8217001)') = 0 then
+    raise exception 'rebuild did not take the maintenance advisory lock';
+  end if;
   begin
     perform public.rebuild_source_window_snapshot(null);
     raise exception 'rebuild accepted a NULL clock';
