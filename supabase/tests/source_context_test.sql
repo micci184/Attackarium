@@ -280,7 +280,9 @@ begin
     foreach v_fn in array array[
       'public.rollup_source_context(timestamptz, integer)',
       'public.rebuild_source_context_daily_counts(date, timestamptz)',
-      'public.rebuild_source_context_windows(timestamptz)'
+      'public.rebuild_source_context_windows(timestamptz)',
+      'public.write_source_context_daily_sources(date)',
+      'public.refresh_source_context_daily_sources(date, timestamptz)'
     ] loop
       if has_function_privilege(v_role, v_fn, 'EXECUTE') then
         raise exception 'SECURITY FAILURE: % can execute %', v_role, v_fn;
@@ -370,6 +372,81 @@ begin
   if not exists (select 1 from public.source_context_daily_sources where date_utc = date '2026-11-20') then
     raise exception 'bounded rebuild dropped a retained day';
   end if;
+end $$;
+
+-- 10. Late events after a maintenance gap, full rebuilds, and the operator
+--     refresh after a label rollback.
+do $$
+declare
+  v_total_before bigint;
+  r record;
+begin
+  -- a. Last refresh on 11-20; an event observed on 11-15 (before the 8-day
+  --    rollup start, 11-17) arrives during the gap. The source set is
+  --    refreshed back to 11-13, so the 30-day window counts it, while the
+  --    frozen daily history still starts at 11-17.
+  update public.source_context_daily_counts set updated_at = timestamptz '2026-11-20 01:30:00+00';
+  select event_count into strict v_total_before from public.source_context_window_counts
+  where window_days = 30 and dimension = 'country' and dimension_key = 'total';
+  insert into public.attack_events (
+    id, sensor_id, observed_at, protocol, dst_port, event_type, src_ip_hash,
+    src_country, src_asn, src_as_org, src_network_type
+  )
+  values ('e5000000-0000-4000-8000-000000000012', 'sensor-srcctx-01', timestamptz '2026-11-15 12:00:00+00',
+          'ssh', 22, 'ssh_login_attempt', 'hash-late', 'FR', 'AS16276', 'OVH SAS', 'hosting');
+  perform public.rollup_source_context(timestamptz '2026-11-25 01:30:00+00', 8);
+  select * into strict r from public.source_context_window_counts
+  where window_days = 30 and dimension = 'country' and dimension_key = 'total';
+  if r.event_count <> v_total_before + 1 then
+    raise exception 'late event missing from the 30-day window after a gap: % (before %)', row_to_json(r), v_total_before;
+  end if;
+  if exists (select 1 from public.source_context_daily_counts where date_utc = date '2026-11-15') then
+    raise exception 'gap refresh rewrote frozen daily history before the rollup window';
+  end if;
+
+  -- b. A full rebuild derives old daily counts, then prunes the old source rows.
+  insert into public.attack_events (
+    id, sensor_id, observed_at, protocol, dst_port, event_type, src_ip_hash, src_country
+  )
+  values ('e5000000-0000-4000-8000-000000000013', 'sensor-srcctx-01', timestamptz '2026-10-01 12:00:00+00',
+          'ssh', 22, 'ssh_login_attempt', 'hash-old', 'BR');
+  perform public.rebuild_source_context_daily_counts(null, timestamptz '2026-11-25 01:30:00+00');
+  if not exists (
+    select 1 from public.source_context_daily_counts
+    where date_utc = date '2026-10-01' and dimension = 'country' and dimension_key = 'BR'
+  ) then
+    raise exception 'full rebuild did not derive the old daily count';
+  end if;
+  if exists (select 1 from public.source_context_daily_sources where date_utc < date '2026-10-25') then
+    raise exception 'full rebuild kept source rows past 31 days';
+  end if;
+
+  -- c. Label rollback: clear the 11-20 labels, refresh the source set, and the
+  --    windows drop them while the frozen daily history keeps them.
+  update public.attack_events
+  set src_country = null, src_asn = null, src_as_org = null, src_network_type = null
+  where id = 'e5000000-0000-4000-8000-000000000008';
+  --    A start before the retention range is pruned back to 31 days.
+  perform public.refresh_source_context_daily_sources(date '2026-10-01', timestamptz '2026-11-25 01:30:00+00');
+  if exists (select 1 from public.source_context_daily_sources where date_utc < date '2026-10-25') then
+    raise exception 'operator refresh kept source rows past 31 days';
+  end if;
+  perform public.rebuild_source_context_windows(timestamptz '2026-11-25 01:30:00+00');
+  if exists (select 1 from public.source_context_window_counts where dimension_key in ('DE', 'AS24940')) then
+    raise exception 'cleared labels still in the windows after the refresh';
+  end if;
+  if not exists (
+    select 1 from public.source_context_daily_counts
+    where date_utc = date '2026-11-20' and dimension_key = 'DE'
+  ) then
+    raise exception 'operator refresh rewrote the frozen daily history';
+  end if;
+
+  begin
+    perform public.refresh_source_context_daily_sources(null, timestamptz '2026-11-25 01:30:00+00');
+    raise exception 'refresh accepted a NULL start date';
+  exception when sqlstate '22023' then null;
+  end;
 end $$;
 
 rollback;
