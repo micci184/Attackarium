@@ -339,7 +339,7 @@ export default async function ActivityPage() {
       <Panel>
         <PanelHeader
           title="Recent Observations"
-          subtitle="Latest sanitized probes (source IPs and query values excluded; times rounded to the hour)"
+          subtitle="Latest sanitized probes in the last 48 hours (source IPs and query values excluded; times rounded to the hour)"
           action={
             <Link
               href="/events"
@@ -373,7 +373,7 @@ export default async function ActivityPage() {
                     colSpan={hasRegionOrAsn ? 6 : 5}
                     className="px-4 py-8 text-center text-slate-500"
                   >
-                    No observations recorded yet.
+                    No observations in this window.
                   </td>
                 </tr>
               ) : (

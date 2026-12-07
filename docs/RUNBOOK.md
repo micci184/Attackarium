@@ -688,11 +688,16 @@ public.source_context_window_counts group by 1, 2 order by 1, 2;` and, as
 not in ('other', 'total') and unique_source_count < 3;` returns no rows
 (`other` may validly be below 3; `total` counts every source). A labeled event
 appears in the windows only after its UTC day is complete and past 01:00 UTC.
-After the label rollback above, the 1-, 7-, and 30-day windows drop the
-cleared labels on the next maintenance run for every day they cover (they are
-rebuilt from events). The daily history is rebuilt only for the trailing
-rollup window (8 days by default): older `source_context_daily_counts` rows
-are frozen and need an explicit delete for the affected days.
+After the label rollback above, the windows are rebuilt from the private
+per-day source set (`source_context_daily_sources`), which maintenance
+refreshes only for the trailing rollup window (8 days by default). To drop the
+cleared labels from every window, refresh the source set from the first
+affected day, as the operator (service role):
+`select public.refresh_source_context_daily_sources('<first affected UTC
+day>', now());`. The next maintenance run then rebuilds the 1-, 7-, and
+30-day windows without them. The refresh never rewrites
+`source_context_daily_counts`: rows older than the rollup window are frozen
+and need an explicit delete for the affected days.
 
 ### Conditions to check
 
