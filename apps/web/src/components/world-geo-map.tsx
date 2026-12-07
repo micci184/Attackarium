@@ -47,7 +47,10 @@ function getFillColor(count: number, maxCount: number): string {
 /**
  * Legend swatches from the band of the smallest shown count up to the top
  * band, each sized by the share of the minShown..maxCount range it covers, so
- * swatch boundaries sit where the fill colors actually change.
+ * swatch boundaries sit where the fill colors actually change. A band can
+ * have a zero share when minShown sits exactly on its upper bound, so the
+ * swatches also keep a minimum width and the minimum country's color stays
+ * visible.
  */
 function legendBandWidths(
   minShown: number,
@@ -313,7 +316,7 @@ export function WorldGeoMap({
               {legendBands.map(({ color, share }) => (
                 <span
                   key={color}
-                  className="h-full"
+                  className="h-full min-w-1"
                   style={{ backgroundColor: color, flexGrow: share, flexBasis: 0 }}
                 />
               ))}
