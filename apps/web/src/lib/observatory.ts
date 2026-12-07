@@ -297,9 +297,11 @@ async function fetchAllRows<T>(
 
 /**
  * First observed UTC hour, without an oldest-first scan of every retained
- * event: the first day comes from the daily rollup, then the first hourly
- * aggregate inside that day (a bounded range read). Falls back to the start of
- * that day when its hourly rows are gone. Null when nothing was observed.
+ * event: the first day comes from the daily rollup (which counts every event),
+ * then the earliest retained event inside that day, truncated to its UTC hour.
+ * The first hourly aggregate (classified events only) narrows that event read
+ * further. Falls back to the start of the day when its events are gone. Null
+ * when nothing was observed.
  */
 async function fetchFirstObservedHour(client: SupabaseClient): Promise<string | null> {
   const dayRes = await client
@@ -314,7 +316,8 @@ async function fetchFirstObservedHour(client: SupabaseClient): Promise<string | 
   if (!firstDay) return null;
 
   const dayStart = `${firstDay.date_utc}T00:00:00.000Z`;
-  const nextDay = new Date(Date.parse(dayStart) + 24 * HOUR_MS).toISOString();
+  const dayStartMs = Date.parse(dayStart);
+  const nextDay = new Date(dayStartMs + 24 * HOUR_MS).toISOString();
   const hourRes = await client
     .from("public_event_aggregates")
     .select("bucket_start")
@@ -324,8 +327,26 @@ async function fetchFirstObservedHour(client: SupabaseClient): Promise<string | 
     .order("bucket_start", { ascending: true })
     .limit(1);
   if (hourRes.error) throw new Error(`public_event_aggregates earliest query failed: ${hourRes.error.message}`);
-  const firstHour = z.array(z.object({ bucket_start: z.string() })).parse(hourRes.data ?? [])[0];
-  return firstHour?.bucket_start ?? dayStart;
+  const firstClassified = z.array(z.object({ bucket_start: z.string() })).parse(hourRes.data ?? [])[0];
+  // An unclassified event can come before the first classified hour.
+  const eventsUntil = firstClassified
+    ? new Date(Date.parse(firstClassified.bucket_start) + HOUR_MS).toISOString()
+    : nextDay;
+
+  const eventRes = await retryOnStatementTimeout(() =>
+    client
+      .from("public_events")
+      .select("observed_at")
+      .gte("observed_at", dayStart)
+      .lt("observed_at", eventsUntil)
+      .order("observed_at", { ascending: true })
+      .limit(1),
+  );
+  if (eventRes.error) throw new Error(`public_events earliest query failed: ${eventRes.error.message}`);
+  const firstEvent = z.array(z.object({ observed_at: z.string() })).parse(eventRes.data ?? [])[0];
+  const firstEventMs = firstEvent ? Date.parse(firstEvent.observed_at) : Number.NaN;
+  if (!Number.isNaN(firstEventMs)) return new Date(utcHourBucketStart(firstEventMs)).toISOString();
+  return firstClassified ? new Date(utcHourBucketStart(Date.parse(firstClassified.bucket_start))).toISOString() : dayStart;
 }
 
 function summarize24hRows(rows: Array<{ protocol: Protocol }>): {

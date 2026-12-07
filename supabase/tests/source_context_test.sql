@@ -381,18 +381,20 @@ declare
   v_total_before bigint;
   r record;
 begin
-  -- a. Last refresh on 11-20; an event observed on 11-15 (before the 8-day
-  --    rollup start, 11-17) arrives during the gap. The source set is
-  --    refreshed back to 11-13, so the 30-day window counts it, while the
-  --    frozen daily history still starts at 11-17.
-  update public.source_context_daily_counts set updated_at = timestamptz '2026-11-20 01:30:00+00';
+  -- a. Last refresh just after 11-20 00:00 UTC; an event observed 11-12
+  --    23:59:59 (validated before that scan, committed after it, so 7 days
+  --    before its receipt) shows up during the gap, before the 8-day rollup
+  --    start (11-17). The source set is refreshed back to 11-12 (8 days before
+  --    the last refresh), so the 30-day window counts it, while the frozen
+  --    daily history still starts at 11-17.
+  update public.source_context_daily_counts set updated_at = timestamptz '2026-11-20 00:00:01+00';
   select event_count into strict v_total_before from public.source_context_window_counts
   where window_days = 30 and dimension = 'country' and dimension_key = 'total';
   insert into public.attack_events (
     id, sensor_id, observed_at, protocol, dst_port, event_type, src_ip_hash,
     src_country, src_asn, src_as_org, src_network_type
   )
-  values ('e5000000-0000-4000-8000-000000000012', 'sensor-srcctx-01', timestamptz '2026-11-15 12:00:00+00',
+  values ('e5000000-0000-4000-8000-000000000012', 'sensor-srcctx-01', timestamptz '2026-11-12 23:59:59+00',
           'ssh', 22, 'ssh_login_attempt', 'hash-late', 'FR', 'AS16276', 'OVH SAS', 'hosting');
   perform public.rollup_source_context(timestamptz '2026-11-25 01:30:00+00', 8);
   select * into strict r from public.source_context_window_counts
@@ -400,7 +402,7 @@ begin
   if r.event_count <> v_total_before + 1 then
     raise exception 'late event missing from the 30-day window after a gap: % (before %)', row_to_json(r), v_total_before;
   end if;
-  if exists (select 1 from public.source_context_daily_counts where date_utc = date '2026-11-15') then
+  if exists (select 1 from public.source_context_daily_counts where date_utc = date '2026-11-12') then
     raise exception 'gap refresh rewrote frozen daily history before the rollup window';
   end if;
 
@@ -440,6 +442,21 @@ begin
     where date_utc = date '2026-11-20' and dimension_key = 'DE'
   ) then
     raise exception 'operator refresh rewrote the frozen daily history';
+  end if;
+
+  -- d. No refresh yet (no daily counts): the whole retained range is
+  --    rewritten, so a late event before the rollup start still counts.
+  delete from public.source_context_daily_counts;
+  select event_count into strict v_total_before from public.source_context_window_counts
+  where window_days = 30 and dimension = 'country' and dimension_key = 'total';
+  insert into public.attack_events (id, sensor_id, observed_at, protocol, dst_port, event_type, src_ip_hash)
+  values ('e5000000-0000-4000-8000-000000000014', 'sensor-srcctx-01', timestamptz '2026-11-01 12:00:00+00',
+          'ssh', 22, 'ssh_login_attempt', 'hash-first');
+  perform public.rollup_source_context(timestamptz '2026-11-25 01:30:00+00', 8);
+  select * into strict r from public.source_context_window_counts
+  where window_days = 30 and dimension = 'country' and dimension_key = 'total';
+  if r.event_count <> v_total_before + 1 then
+    raise exception 'late event missing without a refresh watermark: % (before %)', row_to_json(r), v_total_before;
   end if;
 
   begin

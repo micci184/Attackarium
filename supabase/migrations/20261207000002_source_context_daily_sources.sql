@@ -16,7 +16,8 @@
 --                                 with source_context_daily_counts for the
 --                                 trailing rollup window, reaching further back
 --                                 after a maintenance gap (ingest accepts events
---                                 up to 7 days old), and pruned after 31 days
+--                                 up to 7 days old, plus a day for in-flight
+--                                 ingest), and pruned after 31 days
 --                                 (the 30-day window plus the day being built).
 --                                 It holds the same keyed hash as attack_events
 --                                 and nothing more.
@@ -158,23 +159,25 @@ begin
   if v_from is not null then
     -- Ingest accepts events observed up to 7 days before receipt, so after a
     -- maintenance gap an event received since the last refresh can belong to a
-    -- day before v_from. The source set is rewritten from there too (within
-    -- its 31-day retention); the daily counts still start at v_from, so frozen
-    -- daily history is never rewritten.
+    -- day before v_from. The source set is rewritten from there too, with one
+    -- more day for ingest that validated before the last scan but committed
+    -- after it, and from the whole retained range when there is no refresh
+    -- yet. The daily counts still start at v_from, so frozen daily history is
+    -- never rewritten.
     select pg_catalog.max(c.updated_at)
     into v_last_refresh
     from public.source_context_daily_counts c;
 
-    v_sources_from := v_from;
-    if v_last_refresh is not null then
-      v_sources_from := least(
-        v_from,
-        greatest(
-          ((v_last_refresh at time zone 'UTC') - interval '7 days')::date,
+    v_sources_from := least(
+      v_from,
+      greatest(
+        coalesce(
+          ((v_last_refresh at time zone 'UTC') - interval '8 days')::date,
           (p_now at time zone 'UTC')::date - 31
-        )
-      );
-    end if;
+        ),
+        (p_now at time zone 'UTC')::date - 31
+      )
+    );
 
     perform public.write_source_context_daily_sources(v_sources_from);
 
