@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isStatementTimeout, retryOnStatementTimeout } from "./postgrest-retry.ts";
+import { isStatementTimeout, readNewestFirst, retryOnStatementTimeout } from "./postgrest-retry.ts";
 
 type Result = { data: number | null; error: { code?: string; message: string } | null };
 
@@ -47,5 +47,59 @@ describe("retryOnStatementTimeout", () => {
     const s = sequence([{ data: null, error: denied }, { data: 3, error: null }]);
     assert.deepEqual((await retryOnStatementTimeout(s.run)).error, denied);
     assert.equal(s.calls(), 1);
+  });
+});
+
+describe("readNewestFirst", () => {
+  const nowMs = Date.parse("2026-12-07T07:40:00Z");
+  type Rows = { data: string[] | null; error: { code?: string; message: string } | null };
+
+  function recorder(rowsFor: (since: string | null) => Rows) {
+    const calls: Array<string | null> = [];
+    return {
+      run: (since: string | null) => {
+        calls.push(since);
+        return Promise.resolve(rowsFor(since));
+      },
+      calls,
+    };
+  }
+
+  it("stops at the first hour-aligned window with enough rows", async () => {
+    const r = recorder((since) => ({ data: since === "2026-12-07T01:00:00.000Z" ? ["a", "b"] : [], error: null }));
+    const res = await readNewestFirst({ run: r.run, floorMs: null, nowMs, needed: 2 });
+    assert.deepEqual(res.data, ["a", "b"]);
+    assert.deepEqual(r.calls, ["2026-12-07T01:00:00.000Z"]);
+  });
+
+  it("widens the window, then reads the full period when rows are short", async () => {
+    const r = recorder((since) => ({ data: since === null ? ["a"] : [], error: null }));
+    const res = await readNewestFirst({ run: r.run, floorMs: null, nowMs, needed: 2 });
+    assert.deepEqual(res.data, ["a"]);
+    assert.deepEqual(r.calls, [
+      "2026-12-07T01:00:00.000Z",
+      "2026-12-05T07:00:00.000Z",
+      "2026-11-30T07:00:00.000Z",
+      null,
+    ]);
+  });
+
+  it("never reads before the floor and skips windows that reach it", async () => {
+    const floorMs = Date.parse("2026-12-06T08:00:00Z");
+    const r = recorder(() => ({ data: [], error: null }));
+    await readNewestFirst({ run: r.run, floorMs, nowMs, needed: 1 });
+    assert.deepEqual(r.calls, ["2026-12-07T01:00:00.000Z", "2026-12-06T08:00:00.000Z"]);
+  });
+
+  it("returns an error at once and retries a timeout within the window", async () => {
+    let n = 0;
+    const res = await readNewestFirst({
+      run: () => Promise.resolve(n++ === 0 ? { data: null, error: timeout } : { data: null, error: { message: "boom" } }),
+      floorMs: null,
+      nowMs,
+      needed: 1,
+    });
+    assert.equal(res.error?.message, "boom");
+    assert.equal(n, 2);
   });
 });

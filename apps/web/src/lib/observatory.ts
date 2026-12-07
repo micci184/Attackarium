@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { retryOnStatementTimeout } from "./postgrest-retry.ts";
+import { readNewestFirst, retryOnStatementTimeout } from "./postgrest-retry.ts";
 import {
   MOCK_CVE_MATCHES,
   MOCK_DAILY_STATS,
@@ -246,6 +246,28 @@ function protocolShare(
   })).toSorted((a, b) => b.count - a.count || a.protocol.localeCompare(b.protocol));
 }
 const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * The newest hour public_events can expose at request time (exclusive): the
+ * view publishes events before the start of the previous UTC hour, judged by
+ * the database clock of each statement. Split reads (a page and its count)
+ * pass this one bound so both see the same hours even when a read runs after
+ * an hour boundary.
+ */
+function publicationCutoffIso(nowMs: number): string {
+  return new Date(utcHourBucketStart(nowMs) - HOUR_MS).toISOString();
+}
+
+/** The filter methods the event explorer applies to a PostgREST read. */
+type EventCountQuery = ReturnType<
+  ReturnType<NonNullable<ReturnType<typeof getPublicSupabaseClient>>["from"]>["select"]
+>;
+type EventFilterBuilder<Q> = {
+  eq(column: string, value: string): Q;
+  is(column: string, value: null): Q;
+  gte(column: string, value: string): Q;
+  lt(column: string, value: string): Q;
+};
 
 const HourAggregateSchema = z.object({
   bucket_start: z.string(),
@@ -514,6 +536,7 @@ export async function getOverviewData(): Promise<OverviewData> {
   const since24h = new Date(window24hStartMs).toISOString();
   const since48h = new Date(window48hStartMs).toISOString();
   const untilHour = new Date(currentHourMs).toISOString();
+  const sampleCutoff = publicationCutoffIso(nowMs);
 
   const [
     sensorsRes,
@@ -521,6 +544,7 @@ export async function getOverviewData(): Promise<OverviewData> {
     statusRes,
     firstSeenRes,
     sampleRes,
+    sampleCountRes,
     aggregatePage,
     cveMatchesRes,
     vulnsRes,
@@ -528,17 +552,18 @@ export async function getOverviewData(): Promise<OverviewData> {
     sourceContext1d,
   ] = await Promise.all([
     client.from("public_sensors").select("*").order("created_at", { ascending: true }),
-    // Bounded so the hour index applies; an unbounded newest-first read scans
-    // every retained event (the security-barrier view cannot use the index for
-    // ORDER BY ... LIMIT alone).
-    retryOnStatementTimeout(() =>
-      client
-        .from("public_events")
-        .select("*")
-        .gte("observed_at", since48h)
-        .order("observed_at", { ascending: false })
-        .limit(12),
-    ),
+    readNewestFirst({
+      run: (since) =>
+        client
+          .from("public_events")
+          .select("*")
+          .gte("observed_at", since ?? since48h)
+          .order("observed_at", { ascending: false })
+          .limit(12),
+      floorMs: window48hStartMs,
+      nowMs,
+      needed: 12,
+    }),
     client
       .from("public_sensor_status_events")
       .select("id, sensor_id, status, started_at, ended_at")
@@ -551,17 +576,25 @@ export async function getOverviewData(): Promise<OverviewData> {
       .gte("first_seen_at", since24h)
       .order("total_count", { ascending: false })
       .limit(20),
+    readNewestFirst({
+      run: (since) =>
+        client
+          .from("public_events")
+          .select("protocol, http_method, http_path_redacted, received_at")
+          .gte("observed_at", since ?? since24h)
+          .lt("observed_at", sampleCutoff)
+          .order("observed_at", { ascending: false })
+          .limit(SAMPLE_EVENT_LIMIT),
+      floorMs: window24hStartMs,
+      nowMs,
+      needed: SAMPLE_EVENT_LIMIT,
+    }),
     retryOnStatementTimeout(() =>
       client
         .from("public_events")
-        .select(
-          "protocol, http_method, http_path_redacted, received_at",
-          { count: "exact" },
-        )
+        .select("id", { count: "exact", head: true })
         .gte("observed_at", since24h)
-        .lte("observed_at", new Date(currentHourMs + HOUR_MS - 1).toISOString())
-        .order("observed_at", { ascending: false })
-        .limit(SAMPLE_EVENT_LIMIT),
+        .lt("observed_at", sampleCutoff),
     ),
     fetchAllRows(
       (from, to) =>
@@ -597,6 +630,9 @@ export async function getOverviewData(): Promise<OverviewData> {
   if (recentRes.error) throw new Error(`public_events recent query failed: ${recentRes.error.message}`);
   if (statusRes.error) throw new Error(`public_sensor_status_events query failed: ${statusRes.error.message}`);
   if (sampleRes.error) throw new Error(`public_events sample query failed: ${sampleRes.error.message}`);
+  if (sampleCountRes.error) {
+    throw new Error(`public_events sample count failed: ${sampleCountRes.error.message}`);
+  }
   if (firstSeenRes.error) throw new Error(`public_observed_patterns query failed: ${firstSeenRes.error.message}`);
   if (cveMatchesRes.error) throw new Error(`public_event_cve_matches query failed: ${cveMatchesRes.error.message}`);
   if (vulnsRes.error) throw new Error(`public_vulnerabilities query failed: ${vulnsRes.error.message}`);
@@ -636,7 +672,7 @@ export async function getOverviewData(): Promise<OverviewData> {
     currentRows.map((row) => ({ bucketStart: row.bucket_start, eventCount: row.event_count })),
     nowMs,
   );
-  const sampleCount = sampleRes.count ?? sampleRows.length;
+  const sampleCount = sampleCountRes.count ?? sampleRows.length;
 
   const coverageGapIn24h =
     filterCoverageGapsInWindow(statusEvents, window24hStartMs, currentHourMs + HOUR_MS, nowMs).length > 0;
@@ -790,6 +826,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
   if (client) {
     sourceMode = "supabase";
     const sinceIso = new Date(seriesStartMs).toISOString();
+    const cutoffIso = publicationCutoffIso(nowMs);
     const statusSinceIso = new Date(seriesStartMs).toISOString();
     const hourStart = new Date(hourWindowStartMs).toISOString();
     const hourEnd = new Date(hourWindowEndMs).toISOString();
@@ -797,6 +834,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
       statsPage,
       hourPage,
       eventsRes,
+      eventsCountRes,
       sensorsRes,
       firstObservedHour,
       statusRes,
@@ -836,13 +874,25 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
             "public_event_aggregates",
           )
         : Promise.resolve({ rows: [] as Array<z.infer<typeof HourAggregateSchema>>, complete: true }),
+      readNewestFirst({
+        run: (since) =>
+          client
+            .from("public_events")
+            .select("*")
+            .gte("observed_at", since ?? sinceIso)
+            .lt("observed_at", cutoffIso)
+            .order("observed_at", { ascending: false })
+            .limit(SAMPLE_EVENT_LIMIT),
+        floorMs: seriesStartMs,
+        nowMs,
+        needed: SAMPLE_EVENT_LIMIT,
+      }),
       retryOnStatementTimeout(() =>
         client
           .from("public_events")
-          .select("*", { count: "exact" })
+          .select("id", { count: "exact", head: true })
           .gte("observed_at", sinceIso)
-          .order("observed_at", { ascending: false })
-          .limit(SAMPLE_EVENT_LIMIT),
+          .lt("observed_at", cutoffIso),
       ),
       client.from("public_sensors").select("id", { count: "exact", head: true }),
       fetchFirstObservedHour(client),
@@ -866,6 +916,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     ]);
 
     if (eventsRes.error) throw new Error(`public_events trends query failed: ${eventsRes.error.message}`);
+    if (eventsCountRes.error) throw new Error(`public_events trends count failed: ${eventsCountRes.error.message}`);
     if (sensorsRes.error) throw new Error(`public_sensors count failed: ${sensorsRes.error.message}`);
     if (statusRes.error) throw new Error(`public_sensor_status_events query failed: ${statusRes.error.message}`);
     if (cveMatchesRes.error) throw new Error(`public_event_cve_matches trends query failed: ${cveMatchesRes.error.message}`);
@@ -879,7 +930,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     cveMatches = z.array(PublicEventCveMatchSchema).parse(cveMatchesRes.data ?? []);
     vulnerabilities = z.array(PublicVulnerabilitySchema).parse(vulnsRes.data ?? []);
     registeredSensorCount = sensorsRes.count ?? 0;
-    eventMatchCount = eventsRes.count ?? recentEvents.length;
+    eventMatchCount = eventsCountRes.count ?? recentEvents.length;
     historyStartedAt = earliestTimestamp([
       firstObservedHour,
       dailyStats[0] ? `${dailyStats[0].date_utc}T00:00:00.000Z` : null,
@@ -1061,33 +1112,50 @@ export async function getPaginatedEvents(options: {
   const offset = (requestedPage - 1) * pageSize;
   // public_cve_events = public_events + cve_id (one row per event and CVE),
   // so every existing filter and the pagination work unchanged.
-  let query = client
-    .from(cveFilter ? "public_cve_events" : "public_events")
-    .select("*", { count: "exact" })
-    .order("observed_at", { ascending: false })
-    // Public times are hour-precision (#88), so many rows tie: a unique
-    // secondary key keeps offset pagination stable across pages.
-    .order("id", { ascending: false })
-    .range(offset, offset + pageSize - 1);
+  const table = cveFilter ? "public_cve_events" : "public_events";
+  const periodFloorMs = periodFilter !== "all" ? nowMs - periodLengthMs(periodFilter) : null;
+  const cutoffIso = publicationCutoffIso(nowMs);
+  const applyFilters = <Q extends EventFilterBuilder<Q>>(query: Q, since: string | null): Q => {
+    let q = query;
+    if (protocolFilter !== "all") q = q.eq("protocol", protocolFilter);
+    if (since !== null) q = q.gte("observed_at", since);
+    q = q.lt("observed_at", cutoffIso);
+    if (categoryFilter === "unclassified") q = q.is("attack_category", null);
+    else if (categoryFilter !== "all") q = q.eq("attack_category", categoryFilter);
+    if (cveFilter) q = q.eq("cve_id", cveFilter);
+    return q;
+  };
 
-  if (protocolFilter !== "all") {
-    query = query.eq("protocol", protocolFilter);
-  }
-  if (periodFilter !== "all") {
-    query = query
-      .gte("observed_at", new Date(nowMs - periodLengthMs(periodFilter)).toISOString())
-      .lte("observed_at", new Date(nowMs).toISOString());
-  }
-  if (categoryFilter === "unclassified") {
-    query = query.is("attack_category", null);
-  } else if (categoryFilter !== "all") {
-    query = query.eq("attack_category", categoryFilter);
-  }
-  if (cveFilter) {
-    query = query.eq("cve_id", cveFilter);
-  }
+  const periodFloorIso = periodFloorMs === null ? null : new Date(periodFloorMs).toISOString();
+  const countQuery = applyFilters<EventCountQuery>(
+    client.from(table).select("id", { count: "exact", head: true }),
+    periodFloorIso,
+  );
+  const [pageRes, countRes] = await Promise.all([
+    readNewestFirst({
+      run: (since) =>
+        applyFilters(
+          client
+            .from(table)
+            .select("*")
+            .order("observed_at", { ascending: false })
+            // Public times are hour-precision (#88), so many rows tie: a unique
+            // secondary key keeps offset pagination stable across pages.
+            .order("id", { ascending: false })
+            .range(offset, offset + pageSize - 1),
+          since,
+        ),
+      floorMs: periodFloorMs,
+      nowMs,
+      // A full page means the window held every row up to this page.
+      needed: pageSize,
+    }),
+    retryOnStatementTimeout(() => countQuery),
+  ]);
+  const { data } = pageRes;
+  const error = pageRes.error ?? countRes.error;
+  const count = countRes.count;
 
-  const { data, count, error } = await retryOnStatementTimeout(() => query);
   if (error) throw new Error(`public_events paginated query failed: ${error.message}`);
 
   const totalCount = count ?? 0;
