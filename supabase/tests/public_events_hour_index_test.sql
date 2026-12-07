@@ -1,5 +1,5 @@
 -- =============================================================================
--- Attackarium — bounded public_events reads use the hour expression index
+-- Attackarium — bounded public_events reads and counts use the hour index
 -- =============================================================================
 \set ON_ERROR_STOP on
 
@@ -19,9 +19,23 @@ do $$
 begin
   if not exists (
     select 1 from pg_indexes
+    where schemaname = 'public' and indexname = 'attack_events_observed_hour_cover_idx'
+  ) then
+    raise exception 'attack_events_observed_hour_cover_idx is missing';
+  end if;
+  if exists (
+    select 1 from pg_indexes
     where schemaname = 'public' and indexname = 'attack_events_observed_hour_idx'
   ) then
-    raise exception 'attack_events_observed_hour_idx is missing';
+    raise exception 'the uncovered hour index should be replaced';
+  end if;
+  -- Counts must be able to run index-only: the view's cutoff (raw
+  -- observed_at) and the explorer filters are covered. Plan choice on a small
+  -- test table is not stable, so the definition is checked directly.
+  if pg_get_indexdef('public.attack_events_observed_hour_cover_idx'::regclass)
+     !~ 'INCLUDE \(observed_at, protocol, attack_category\)' then
+    raise exception 'hour index does not cover counts: %',
+      pg_get_indexdef('public.attack_events_observed_hour_cover_idx'::regclass);
   end if;
 end $$;
 
@@ -41,7 +55,7 @@ begin
   loop
     v_plan := v_plan || v_line || E'\n';
   end loop;
-  if v_plan !~ 'attack_events_observed_hour_idx' then
+  if v_plan !~ 'attack_events_observed_hour_cover_idx' then
     raise exception 'bounded public_events read does not use the hour index:%', E'\n' || v_plan;
   end if;
 end $$;
