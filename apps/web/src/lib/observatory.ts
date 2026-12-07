@@ -247,6 +247,17 @@ function protocolShare(
 }
 const HOUR_MS = 60 * 60 * 1000;
 
+/**
+ * The newest hour public_events can expose at request time (exclusive): the
+ * view publishes events before the start of the previous UTC hour, judged by
+ * the database clock of each statement. Split reads (a page and its count)
+ * pass this one bound so both see the same hours even when a read runs after
+ * an hour boundary.
+ */
+function publicationCutoffIso(nowMs: number): string {
+  return new Date(utcHourBucketStart(nowMs) - HOUR_MS).toISOString();
+}
+
 /** The filter methods the event explorer applies to a PostgREST read. */
 type EventCountQuery = ReturnType<
   ReturnType<NonNullable<ReturnType<typeof getPublicSupabaseClient>>["from"]>["select"]
@@ -255,7 +266,7 @@ type EventFilterBuilder<Q> = {
   eq(column: string, value: string): Q;
   is(column: string, value: null): Q;
   gte(column: string, value: string): Q;
-  lte(column: string, value: string): Q;
+  lt(column: string, value: string): Q;
 };
 
 const HourAggregateSchema = z.object({
@@ -525,7 +536,7 @@ export async function getOverviewData(): Promise<OverviewData> {
   const since24h = new Date(window24hStartMs).toISOString();
   const since48h = new Date(window48hStartMs).toISOString();
   const untilHour = new Date(currentHourMs).toISOString();
-  const sampleUntil = new Date(currentHourMs + HOUR_MS - 1).toISOString();
+  const sampleCutoff = publicationCutoffIso(nowMs);
 
   const [
     sensorsRes,
@@ -571,7 +582,7 @@ export async function getOverviewData(): Promise<OverviewData> {
           .from("public_events")
           .select("protocol, http_method, http_path_redacted, received_at")
           .gte("observed_at", since ?? since24h)
-          .lte("observed_at", sampleUntil)
+          .lt("observed_at", sampleCutoff)
           .order("observed_at", { ascending: false })
           .limit(SAMPLE_EVENT_LIMIT),
       floorMs: window24hStartMs,
@@ -583,7 +594,7 @@ export async function getOverviewData(): Promise<OverviewData> {
         .from("public_events")
         .select("id", { count: "exact", head: true })
         .gte("observed_at", since24h)
-        .lte("observed_at", sampleUntil),
+        .lt("observed_at", sampleCutoff),
     ),
     fetchAllRows(
       (from, to) =>
@@ -815,6 +826,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
   if (client) {
     sourceMode = "supabase";
     const sinceIso = new Date(seriesStartMs).toISOString();
+    const cutoffIso = publicationCutoffIso(nowMs);
     const statusSinceIso = new Date(seriesStartMs).toISOString();
     const hourStart = new Date(hourWindowStartMs).toISOString();
     const hourEnd = new Date(hourWindowEndMs).toISOString();
@@ -868,6 +880,7 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
             .from("public_events")
             .select("*")
             .gte("observed_at", since ?? sinceIso)
+            .lt("observed_at", cutoffIso)
             .order("observed_at", { ascending: false })
             .limit(SAMPLE_EVENT_LIMIT),
         floorMs: seriesStartMs,
@@ -878,7 +891,8 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
         client
           .from("public_events")
           .select("id", { count: "exact", head: true })
-          .gte("observed_at", sinceIso),
+          .gte("observed_at", sinceIso)
+          .lt("observed_at", cutoffIso),
       ),
       client.from("public_sensors").select("id", { count: "exact", head: true }),
       fetchFirstObservedHour(client),
@@ -1100,12 +1114,12 @@ export async function getPaginatedEvents(options: {
   // so every existing filter and the pagination work unchanged.
   const table = cveFilter ? "public_cve_events" : "public_events";
   const periodFloorMs = periodFilter !== "all" ? nowMs - periodLengthMs(periodFilter) : null;
-  const untilIso = new Date(nowMs).toISOString();
+  const cutoffIso = publicationCutoffIso(nowMs);
   const applyFilters = <Q extends EventFilterBuilder<Q>>(query: Q, since: string | null): Q => {
     let q = query;
     if (protocolFilter !== "all") q = q.eq("protocol", protocolFilter);
     if (since !== null) q = q.gte("observed_at", since);
-    if (periodFilter !== "all") q = q.lte("observed_at", untilIso);
+    q = q.lt("observed_at", cutoffIso);
     if (categoryFilter === "unclassified") q = q.is("attack_category", null);
     else if (categoryFilter !== "all") q = q.eq("attack_category", categoryFilter);
     if (cveFilter) q = q.eq("cve_id", cveFilter);
