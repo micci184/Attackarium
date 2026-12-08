@@ -16,7 +16,7 @@ import {
   formatUtcDateTime,
   safeDisplayText,
 } from "@/lib/format";
-import { getOverviewData } from "@/lib/observatory";
+import { getCachedOverviewData } from "@/lib/cached-observatory";
 import { sourceContextMapTotals } from "@/lib/source-context";
 import { buildWorldMapData } from "@/lib/world-map";
 
@@ -33,7 +33,7 @@ function formatPriorWindow(current: number, prior: number): string {
 export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
-  const data = await getOverviewData();
+  const data = await getCachedOverviewData();
   // Countries the map can actually draw (a valid code may have no shape or marker).
   const overviewMapCount = buildWorldMapData(sourceContextMapTotals(data.sourceContext1d)).totalMapped;
   const hasRegionOrAsn = data.recentEvents.some(

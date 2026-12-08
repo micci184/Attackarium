@@ -5,7 +5,7 @@ import { Callout, PageHeader, Panel, PanelHeader } from "@/components/ui";
 import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 import { formatOutageDuration, isCoverageGapStatus } from "@/lib/dashboard-metrics";
 import { formatCount, safeDisplayText } from "@/lib/format";
-import { getSensorsData } from "@/lib/observatory";
+import { getCachedSensorsData } from "@/lib/cached-observatory";
 import type { SensorHealthStatus, SensorStatusEventType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,7 @@ const EVENT_STATUS_STYLE: Record<
 };
 
 export default async function SensorsPage() {
-  const data = await getSensorsData();
+  const data = await getCachedSensorsData();
   const nowMs = Date.parse(data.evaluatedAt);
   const healthyCount = data.sensors.filter((s) => s.healthStatus === "healthy").length;
   const staleCount = data.sensors.filter((s) => s.healthStatus === "stale").length;

@@ -766,6 +766,17 @@ export async function getOverviewData(): Promise<OverviewData> {
  * Top public HTTP paths seen since `sinceIso` (#88 L5), ranked by distinct
  * sources. On a read error the list is empty: never fall back to event counts.
  */
+/**
+ * Fallback lists returned when an optional read failed. Callers render them
+ * as empty, but the page-data cache must not keep them (cached-observatory.ts).
+ */
+export const failedOptionalReads = new WeakSet<object>();
+
+function failedOptionalRead<T extends object>(fallback: T): T {
+  failedOptionalReads.add(fallback);
+  return fallback;
+}
+
 async function fetchTopHttpPaths(
   client: NonNullable<ReturnType<typeof getPublicSupabaseClient>>,
   sinceIso: string,
@@ -778,7 +789,7 @@ async function fetchTopHttpPaths(
     .order("unique_source_count", { ascending: false })
     .order("total_count", { ascending: false })
     .limit(50);
-  if (error || !Array.isArray(data)) return [];
+  if (error || !Array.isArray(data)) return failedOptionalRead([]);
   const rows = z
     .array(
       z.object({
@@ -788,7 +799,7 @@ async function fetchTopHttpPaths(
       }),
     )
     .safeParse(data);
-  return rows.success ? rankPublicHttpPaths(rows.data) : [];
+  return rows.success ? rankPublicHttpPaths(rows.data) : failedOptionalRead([]);
 }
 
 export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsData> {

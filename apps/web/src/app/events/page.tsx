@@ -13,7 +13,7 @@ import {
   resolveDisplayCategory,
   safeDisplayText,
 } from "@/lib/format";
-import { getPaginatedEvents } from "@/lib/observatory";
+import { getCachedPaginatedEvents } from "@/lib/cached-observatory";
 import type { EventCategoryFilter, EventPeriodFilter, Protocol } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -62,7 +62,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
   const parsedPage = Number.parseInt(params.page ?? "1", 10);
   const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
 
-  const result = await getPaginatedEvents({
+  const result = await getCachedPaginatedEvents({
     page,
     pageSize: 12,
     protocol: params.protocol,
