@@ -122,26 +122,29 @@ end $$;
 
 -- 4. Unchanged observed_patterns rows are not rewritten; changed rows are.
 do $$
+declare
+  v_before tid;
+  v_after tid;
 begin
-  if exists (
-    select 1
-    from public.observed_patterns o
-    join t_rows r on r.pattern_key = o.pattern_key
-    where o.pattern_type = 'http_path'
-      and o.pattern_key = '/sched-stable'
-      and o.ctid <> r.row_ctid
-  ) then
+  select row_ctid into v_before from t_rows where pattern_key = '/sched-stable';
+  select ctid into v_after
+  from public.observed_patterns
+  where pattern_type = 'http_path' and pattern_key = '/sched-stable';
+  if v_before is null or v_after is null then
+    raise exception 'stable observed_patterns row missing (before %, after %)', v_before, v_after;
+  end if;
+  if v_after <> v_before then
     raise exception 'unchanged observed_patterns row was rewritten';
   end if;
 
-  if not exists (
-    select 1
-    from public.observed_patterns o
-    join t_rows r on r.pattern_key = o.pattern_key
-    where o.pattern_type = 'http_path'
-      and o.pattern_key = '/sched-growing'
-      and o.ctid <> r.row_ctid
-  ) then
+  select row_ctid into v_before from t_rows where pattern_key = '/sched-growing';
+  select ctid into v_after
+  from public.observed_patterns
+  where pattern_type = 'http_path' and pattern_key = '/sched-growing';
+  if v_before is null or v_after is null then
+    raise exception 'growing observed_patterns row missing (before %, after %)', v_before, v_after;
+  end if;
+  if v_after = v_before then
     raise exception 'changed observed_patterns row was not rewritten';
   end if;
 end $$;

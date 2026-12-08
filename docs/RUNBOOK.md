@@ -492,7 +492,9 @@ Active retention boundaries (no raw source IPs or raw payloads in Supabase):
   run after each UTC hour (when the publication cutoff advances); the other
   15-minute runs only refresh event counts and signature daily counts. To
   rebuild everything now (for example after a label rollback), call
-  `public.run_observation_maintenance(now(), 30)` directly.
+  `public.run_observation_maintenance(now(), <retention days>)` directly, with
+  the same event retention the scheduled job uses (`30` unless it was raised),
+  because the call also prunes events older than that.
 
 Storage pressure checks (no extra monitoring service; sensor has no DB password):
 
@@ -701,7 +703,9 @@ cleared labels from every window, refresh the source set from the first
 affected day, as the operator (service role):
 `select public.refresh_source_context_daily_sources('<first affected UTC
 day>', now());`, then rebuild everything at once with
-`select public.run_observation_maintenance(now(), 30);` so the 1-, 7-, and
+`select public.run_observation_maintenance(now(), <retention days>);` (the
+scheduled job's event retention, `30` unless it was raised, since the call also
+prunes) so the 1-, 7-, and
 30-day windows drop them immediately. Without that call, the scheduled job
 rebuilds the windows only on its next full run (the first run after the next
 UTC hour), so the cleared labels stay public until then. The refresh never rewrites
