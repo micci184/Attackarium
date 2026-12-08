@@ -170,6 +170,21 @@ begin
   end if;
 end $$;
 
+-- Snapshot comments describe the hourly cadence.
+do $$
+begin
+  if exists (
+    select 1
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname in ('source_window_snapshot', 'public_sources', 'public_source_behavior_summary')
+      and pg_catalog.obj_description(c.oid, 'pg_class') ~ '15-minute'
+  ) then
+    raise exception 'a source snapshot comment still describes a 15-minute cadence';
+  end if;
+end $$;
+
 -- 6. Private state and the new functions stay closed to anon/authenticated.
 set local role anon;
 

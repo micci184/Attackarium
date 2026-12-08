@@ -356,6 +356,18 @@ begin
 end;
 $$;
 
+-- -----------------------------------------------------------------------------
+-- Comments: the source snapshot is now rebuilt once per publication hour
+-- -----------------------------------------------------------------------------
+comment on table public.source_window_snapshot is
+  'PRIVATE. Per-source rows for the 1, 7, and 30-day windows ending at the publication cutoff, rebuilt by rebuild_source_window_snapshot() in the full maintenance run, once per publication hour on the schedule. Published only through public_sources and public_source_behavior_summary.';
+
+comment on view public.public_sources is
+  'PUBLIC (ADR-030). Sources active in the last 1, 7, or 30 days (elapsed hours) before window_end, the publication cutoff of the latest hourly snapshot, keyed by the 16-hex source ID (prefix of the keyed source hash). Hour-precision times; country and network type only. An observed source is not an identified actor.';
+
+comment on view public.public_source_behavior_summary is
+  'PUBLIC (ADR-030). Source counts per behavior, persistence, breadth, and volume bucket over the last 1, 7, or 30 days (elapsed hours) before window_end, from the latest hourly snapshot. No source ID, time, path, or label. Single-sensor observations, not Internet-wide trends.';
+
 revoke all on function public.rollup_event_counts(timestamptz, integer)
   from public, anon, authenticated;
 grant execute on function public.rollup_event_counts(timestamptz, integer) to service_role;
