@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Muted text (text-slate-500) reaches WCAG AA 4.5:1 on the canvas and on the
+   tinted bar fills it sits on (Tailwind's default slate-500 is 3.9-4.4:1
+   there). slate-500 is used only for text. */
+@theme {
+  --color-slate-500: #56667d;
+}
+
 :root {
   --surface-canvas: #f5f7fa;
   --surface-card: #ffffff;

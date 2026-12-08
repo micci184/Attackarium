@@ -161,7 +161,12 @@ export default async function McpPage({
           .
         </p>
 
-        <pre className="mt-4 overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-xs text-slate-100">
+        <pre
+          role="region"
+          tabIndex={0}
+          aria-label="Example MCP client configuration"
+          className="mt-4 overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-xs text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
+        >
           <code>{cursorConfigSnippet}</code>
         </pre>
 

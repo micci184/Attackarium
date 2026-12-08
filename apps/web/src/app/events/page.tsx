@@ -180,7 +180,12 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Events table"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
+        >
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
@@ -266,7 +271,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
             {result.page > 1 ? (
               <Link
                 href={buildUrl(result.page - 1)}
-                className="border-r border-slate-200 px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6]"
+                className="border-r border-slate-200 px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
               >
                 ← Prev
               </Link>
@@ -281,7 +286,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
             {result.page < result.totalPages ? (
               <Link
                 href={buildUrl(result.page + 1)}
-                className="px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6]"
+                className="px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
               >
                 Next →
               </Link>

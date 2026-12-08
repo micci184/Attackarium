@@ -174,7 +174,10 @@ export default async function EventDetailPage({ params }: EventDetailPageProps) 
                     </summary>
                     <pre
                       translate="no"
-                      className="mt-2 overflow-x-auto rounded border border-slate-200 bg-white p-3 font-mono text-[11px] text-slate-700"
+                      role="region"
+                      tabIndex={0}
+                      aria-label="Redacted evidence"
+                      className="mt-2 overflow-x-auto rounded border border-slate-200 bg-white p-3 font-mono text-[11px] text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"
                     >
                       {safeDisplayText(JSON.stringify(d.evidence_redacted, null, 2))}
                     </pre>

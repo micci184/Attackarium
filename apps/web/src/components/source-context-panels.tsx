@@ -202,6 +202,7 @@ export function SourceContextPanels({
           title="Source Countries (GeoIP Estimate)"
           subtitle={`${windowLabel} · distinct sources per country; countries with fewer than ${SOURCE_CONTEXT_MIN_SOURCES} sources are not shown`}
           unitLabel="sources"
+          emptyRegionNote={`fewer than ${SOURCE_CONTEXT_MIN_SOURCES} sources, or none`}
           footnote={
             <>
               Estimates (proxies, VPNs, and cloud hosts are common); a source&apos;s location does
