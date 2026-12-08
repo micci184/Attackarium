@@ -487,6 +487,12 @@ Active retention boundaries (no raw source IPs or raw payloads in Supabase):
 - **Transient replay/rate-limit tables (`ingest_receipts`,
   `mcp_rate_limit_windows`):** Expired rows pruned automatically on every
   15-minute `pg_cron` run.
+- **Publication-bound rollups (`observed_patterns`, `public_pattern_eligibility`,
+  source context, `source_window_snapshot`):** Rebuilt by the first scheduled
+  run after each UTC hour (when the publication cutoff advances); the other
+  15-minute runs only refresh event counts and signature daily counts. To
+  rebuild everything now (for example after a label rollback), call
+  `public.run_observation_maintenance(now(), 30)` directly.
 
 Storage pressure checks (no extra monitoring service; sensor has no DB password):
 
