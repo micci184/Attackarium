@@ -78,7 +78,7 @@ begin
   select total_count into v_total
   from public.observed_patterns
   where pattern_type = 'http_path' and pattern_key = '/sched-growing';
-  if v_total <> 1 then
+  if v_total is distinct from 1 then
     raise exception 'patterns were rebuilt before the cutoff advanced (total %)', v_total;
   end if;
 
@@ -87,7 +87,7 @@ begin
   where a.granularity = 'hour'
     and a.sensor_id = 'sensor-sched-01'
     and a.bucket_start = t.c - interval '2 hours';
-  if v_hour_events <> 2 then
+  if v_hour_events is distinct from 2 then
     raise exception 'event_aggregates were not kept current (got %)', v_hour_events;
   end if;
 end $$;
@@ -110,7 +110,7 @@ begin
   select total_count into v_total
   from public.observed_patterns
   where pattern_type = 'http_path' and pattern_key = '/sched-growing';
-  if v_total <> 2 then
+  if v_total is distinct from 2 then
     raise exception 'patterns were not rebuilt after the cutoff advanced (total %)', v_total;
   end if;
 

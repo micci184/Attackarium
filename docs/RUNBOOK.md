@@ -700,8 +700,11 @@ refreshes only for the trailing rollup window (8 days by default). To drop the
 cleared labels from every window, refresh the source set from the first
 affected day, as the operator (service role):
 `select public.refresh_source_context_daily_sources('<first affected UTC
-day>', now());`. The next maintenance run then rebuilds the 1-, 7-, and
-30-day windows without them. The refresh never rewrites
+day>', now());`, then rebuild everything at once with
+`select public.run_observation_maintenance(now(), 30);` so the 1-, 7-, and
+30-day windows drop them immediately. Without that call, the scheduled job
+rebuilds the windows only on its next full run (the first run after the next
+UTC hour), so the cleared labels stay public until then. The refresh never rewrites
 `source_context_daily_counts`: rows older than the rollup window are frozen
 and need an explicit delete for the affected days.
 
