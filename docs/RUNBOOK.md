@@ -487,6 +487,18 @@ Active retention boundaries (no raw source IPs or raw payloads in Supabase):
 - **Transient replay/rate-limit tables (`ingest_receipts`,
   `mcp_rate_limit_windows`):** Expired rows pruned automatically on every
   15-minute `pg_cron` run.
+- **Publication-bound rollups (`observed_patterns`, `public_pattern_eligibility`,
+  source context, `source_window_snapshot`):** Rebuilt by the first scheduled
+  run after each UTC hour (when the publication cutoff advances); the other
+  15-minute runs only refresh event counts and signature daily counts. To
+  rebuild everything now, call
+  `public.run_observation_maintenance(now(), <retention days>)` directly, with
+  the same event retention the scheduled job uses (`30` unless it was raised),
+  because the call also prunes events older than that. After a source-label
+  rollback this call alone is not enough: it refreshes only the recent
+  per-day source set, so first follow the source-set refresh in the label
+  rollback procedure under "Scheduled observation jobs (pg_cron)", which ends
+  with this call.
 
 Storage pressure checks (no extra monitoring service; sensor has no DB password):
 
@@ -673,8 +685,9 @@ enrichment_source = null, enrichment_db_version = null where sensor_id =
 '<rolled-back sensor id>' and received_at >= '<rollback time>';`. Keep the
 sensor filter: other sensors may still be labeling correctly. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
-Public source context (#113 A5): the 15-minute maintenance rebuilds
-`source_context_daily_counts` (private, long-term) and
+Public source context (#113 A5): the full maintenance run, which the
+15-minute schedule makes on its first run after each UTC hour (same-cutoff
+runs skip it), rebuilds `source_context_daily_counts` (private, long-term) and
 `source_context_window_counts` (last 1, 7, and 30 complete UTC days) from the
 labels. The dashboard reads `public_source_context`, which names a country,
 ASN, or network type only when at least 3 distinct sources share it and merges
@@ -694,8 +707,13 @@ refreshes only for the trailing rollup window (8 days by default). To drop the
 cleared labels from every window, refresh the source set from the first
 affected day, as the operator (service role):
 `select public.refresh_source_context_daily_sources('<first affected UTC
-day>', now());`. The next maintenance run then rebuilds the 1-, 7-, and
-30-day windows without them. The refresh never rewrites
+day>', now());`, then rebuild everything at once with
+`select public.run_observation_maintenance(now(), <retention days>);` (the
+scheduled job's event retention, `30` unless it was raised, since the call also
+prunes) so the 1-, 7-, and
+30-day windows drop them immediately. Without that call, the scheduled job
+rebuilds the windows only on its next full run (the first run after the next
+UTC hour), so the cleared labels stay public until then. The refresh never rewrites
 `source_context_daily_counts`: rows older than the rollup window are frozen
 and need an explicit delete for the affected days.
 
