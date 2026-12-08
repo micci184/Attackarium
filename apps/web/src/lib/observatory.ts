@@ -258,6 +258,10 @@ function publicationCutoffIso(nowMs: number): string {
   return new Date(utcHourBucketStart(nowMs) - HOUR_MS).toISOString();
 }
 
+// Exact counts on public_events are GET reads with limit(1), not HEAD: a HEAD
+// response has no body, so a statement timeout arrives without its SQLSTATE
+// and retryOnStatementTimeout() could not recognize it.
+
 /** The filter methods the event explorer applies to a PostgREST read. */
 type EventCountQuery = ReturnType<
   ReturnType<NonNullable<ReturnType<typeof getPublicSupabaseClient>>["from"]>["select"]
@@ -592,9 +596,10 @@ export async function getOverviewData(): Promise<OverviewData> {
     retryOnStatementTimeout(() =>
       client
         .from("public_events")
-        .select("id", { count: "exact", head: true })
+        .select("id", { count: "exact" })
         .gte("observed_at", since24h)
-        .lt("observed_at", sampleCutoff),
+        .lt("observed_at", sampleCutoff)
+        .limit(1),
     ),
     fetchAllRows(
       (from, to) =>
@@ -890,9 +895,10 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
       retryOnStatementTimeout(() =>
         client
           .from("public_events")
-          .select("id", { count: "exact", head: true })
+          .select("id", { count: "exact" })
           .gte("observed_at", sinceIso)
-          .lt("observed_at", cutoffIso),
+          .lt("observed_at", cutoffIso)
+          .limit(1),
       ),
       client.from("public_sensors").select("id", { count: "exact", head: true }),
       fetchFirstObservedHour(client),
@@ -1128,9 +1134,9 @@ export async function getPaginatedEvents(options: {
 
   const periodFloorIso = periodFloorMs === null ? null : new Date(periodFloorMs).toISOString();
   const countQuery = applyFilters<EventCountQuery>(
-    client.from(table).select("id", { count: "exact", head: true }),
+    client.from(table).select("id", { count: "exact" }),
     periodFloorIso,
-  );
+  ).limit(1);
   const [pageRes, countRes] = await Promise.all([
     readNewestFirst({
       run: (since) =>
