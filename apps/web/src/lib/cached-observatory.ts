@@ -13,7 +13,8 @@ import type { OverviewData, TrendsData } from "./types.ts";
 
 /**
  * Seconds a public page's data is reused across requests. Public events are
- * published by the hour and the rollups run every 15 minutes, so a five-minute
+ * published by the hour, event counts refresh every 15 minutes, and the
+ * publication-bound rollups once per hour, so a five-minute
  * reuse changes nothing a viewer can see for long while removing repeated
  * reads of the same windows. A stale entry is served while it refreshes in
  * the background; failed reads and failed optional panels are never stored.

@@ -119,7 +119,7 @@ export default async function SourcesPage({
       ) : (
         <SourceTable
           title="Sources"
-          subtitle={`${result.data.length} shown · refreshed every 15 minutes`}
+          subtitle={`${result.data.length} shown · refreshed hourly`}
           columns={7}
           empty="No sources observed in this window."
           head={

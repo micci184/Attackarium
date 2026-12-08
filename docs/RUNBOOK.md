@@ -685,8 +685,9 @@ enrichment_source = null, enrichment_db_version = null where sensor_id =
 '<rolled-back sensor id>' and received_at >= '<rollback time>';`. Keep the
 sensor filter: other sensors may still be labeling correctly. Delete `/var/lib/attackarium/geoip` afterwards if wanted.
 
-Public source context (#113 A5): the 15-minute maintenance rebuilds
-`source_context_daily_counts` (private, long-term) and
+Public source context (#113 A5): the full maintenance run, which the
+15-minute schedule makes on its first run after each UTC hour (same-cutoff
+runs skip it), rebuilds `source_context_daily_counts` (private, long-term) and
 `source_context_window_counts` (last 1, 7, and 30 complete UTC days) from the
 labels. The dashboard reads `public_source_context`, which names a country,
 ASN, or network type only when at least 3 distinct sources share it and merges
