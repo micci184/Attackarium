@@ -491,10 +491,14 @@ Active retention boundaries (no raw source IPs or raw payloads in Supabase):
   source context, `source_window_snapshot`):** Rebuilt by the first scheduled
   run after each UTC hour (when the publication cutoff advances); the other
   15-minute runs only refresh event counts and signature daily counts. To
-  rebuild everything now (for example after a label rollback), call
+  rebuild everything now, call
   `public.run_observation_maintenance(now(), <retention days>)` directly, with
   the same event retention the scheduled job uses (`30` unless it was raised),
-  because the call also prunes events older than that.
+  because the call also prunes events older than that. After a source-label
+  rollback this call alone is not enough: it refreshes only the recent
+  per-day source set, so first follow the source-set refresh in the label
+  rollback procedure under "Scheduled observation jobs (pg_cron)", which ends
+  with this call.
 
 Storage pressure checks (no extra monitoring service; sensor has no DB password):
 
