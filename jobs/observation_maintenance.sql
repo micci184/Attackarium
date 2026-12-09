@@ -2,8 +2,8 @@
 -- The hosted pg_cron schedule calls the same function every 15 minutes. It runs
 -- the full rebuild (patterns, path eligibility, source context, source
 -- snapshot) only when the publication cutoff has advanced since the last full
--- run; other runs keep event counts and signature daily counts current and
--- prune.
+-- run; other runs keep event counts and signature daily counts current from
+-- the start of the previous UTC day and prune.
 -- Rebuilds the last 8 UTC days, enforces >= 30-day sanitized event retention
 -- (default 30 days per ADR-022; configurable via p_event_retention_days >= 30),
 -- keeps daily aggregates (>= 1 year), and prunes expired ingest_receipts and
