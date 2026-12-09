@@ -325,8 +325,10 @@ export interface PaginatedEventsResult {
   items: PublicEvent[];
   page: number;
   pageSize: number;
-  totalCount: number;
-  totalPages: number;
+  /** Matching events, or null when the count read timed out (list still shown). */
+  totalCount: number | null;
+  /** Null when totalCount is unknown. */
+  totalPages: number | null;
   protocolFilter: Protocol | "all";
   periodFilter: EventPeriodFilter;
   categoryFilter: EventCategoryFilter;

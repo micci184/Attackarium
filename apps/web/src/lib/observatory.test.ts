@@ -23,6 +23,7 @@ import {
   buildUtcHourlySeries,
   collectPages,
   dailyWindowStartDate,
+  explorerHasNextPage,
   filterCoverageGapsInWindow,
   formatOutageDuration,
   parseTrendPeriod,
@@ -186,7 +187,7 @@ describe("observatory data layer (mock mode)", () => {
 
     const authOnly = await getPaginatedEvents({ page: 1, pageSize: 50, category: "auth_attempt" });
     assert.equal(authOnly.categoryFilter, "auth_attempt");
-    assert.ok(authOnly.totalCount > 0);
+    assert.ok((authOnly.totalCount ?? 0) > 0);
     for (const item of authOnly.items) {
       assert.equal(item.attack_category, "auth_attempt");
     }
@@ -631,7 +632,7 @@ describe("CVE observation context (#84)", () => {
         ["10000000-0000-4000-8000-000000000004"],
       );
       assert.equal(byCve.totalCount, 1);
-      assert.ok(all.totalCount > byCve.totalCount);
+      assert.ok((all.totalCount ?? 0) > (byCve.totalCount ?? 0));
 
       const unknown = await getPaginatedEvents({ page: 1, pageSize: 50, cve: "CVE-2099-0001" });
       assert.equal(unknown.totalCount, 0);
@@ -654,5 +655,17 @@ describe("CVE observation context (#84)", () => {
       if (previousMock === undefined) delete process.env.USE_MOCK;
       else process.env.USE_MOCK = previousMock;
     }
+  });
+});
+
+describe("explorerHasNextPage", () => {
+  it("uses the page count when the total is known", () => {
+    assert.equal(explorerHasNextPage({ page: 1, pageSize: 12, totalPages: 3, itemCount: 12 }), true);
+    assert.equal(explorerHasNextPage({ page: 3, pageSize: 12, totalPages: 3, itemCount: 12 }), false);
+  });
+
+  it("offers a next page after a full page when the total is unknown", () => {
+    assert.equal(explorerHasNextPage({ page: 4, pageSize: 12, totalPages: null, itemCount: 12 }), true);
+    assert.equal(explorerHasNextPage({ page: 4, pageSize: 12, totalPages: null, itemCount: 7 }), false);
   });
 });

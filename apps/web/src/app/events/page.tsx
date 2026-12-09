@@ -4,7 +4,7 @@ import { MethodologyBanner } from "@/components/methodology-banner";
 import { ProtocolBadge } from "@/components/protocol-badge";
 import { FormattedTime, TimezoneLabel } from "@/components/timezone-provider";
 import { PageHeader, Panel } from "@/components/ui";
-import { attackCategoryLabel } from "@/lib/dashboard-metrics";
+import { attackCategoryLabel, explorerHasNextPage } from "@/lib/dashboard-metrics";
 import {
   formatCount,
   formatEventTypeLabel,
@@ -105,7 +105,7 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
         description="Search and filter sanitized observations (raw IPs, query values, credentials, and payloads excluded)"
         actions={
           <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs font-medium tabular-nums text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            {formatCount(result.totalCount)} events
+            {result.totalCount === null ? "Event count unavailable" : `${formatCount(result.totalCount)} events`}
           </span>
         }
       />
@@ -166,7 +166,8 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
           ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500">
             <p className="font-mono tabular-nums">
-              Page {result.page} / {result.totalPages}
+              Page {result.page}
+              {result.totalPages === null ? "" : ` / ${result.totalPages}`}
               {activeFilterCount > 0 ? ` · ${activeFilterCount} active filter(s)` : ""}
             </p>
             {activeFilterCount > 0 ? (
@@ -264,8 +265,9 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-2.5 text-xs text-slate-600">
           <span className="tabular-nums">
-            Showing page {result.page} of {result.totalPages} ({formatCount(result.totalCount)}{" "}
-            total events)
+            {result.totalCount === null || result.totalPages === null
+              ? `Showing page ${result.page} (total count unavailable right now)`
+              : `Showing page ${result.page} of ${result.totalPages} (${formatCount(result.totalCount)} total events)`}
           </span>
           <div className="inline-flex items-center overflow-hidden rounded-md border border-slate-200 bg-white">
             {result.page > 1 ? (
@@ -283,7 +285,12 @@ export default async function EventsPage({ searchParams }: EventsPageProps) {
                 ← Prev
               </span>
             )}
-            {result.page < result.totalPages ? (
+            {explorerHasNextPage({
+              page: result.page,
+              pageSize: result.pageSize,
+              totalPages: result.totalPages,
+              itemCount: result.items.length,
+            }) ? (
               <Link
                 href={buildUrl(result.page + 1)}
                 className="px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#632ca6] forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-solid forced-colors:focus-visible:-outline-offset-2"

@@ -52,6 +52,12 @@ export const getCachedTrendsData = reader(
   (data: TrendsData) =>
     data.sourceContext.status === "unavailable" || failedOptionalReads.has(data.httpPaths),
 );
-export const getCachedPaginatedEvents = reader(getPaginatedEvents, "public-events-v1");
+// An unknown total (count timed out) is shown but not stored, so the next
+// request tries the exact count again.
+export const getCachedPaginatedEvents = reader(
+  getPaginatedEvents,
+  "public-events-v1",
+  (data) => data.totalCount === null,
+);
 export const getCachedEventDetail = reader(getEventDetail, "public-event-detail-v1");
 export const getCachedSensorsData = reader(getSensorsData, "public-sensors-v1");

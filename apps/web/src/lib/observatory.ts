@@ -1,6 +1,11 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { readNewestFirst, resolveWindowEventCount, retryOnStatementTimeout } from "./postgrest-retry.ts";
+import {
+  isStatementTimeout,
+  readNewestFirst,
+  resolveWindowEventCount,
+  retryOnStatementTimeout,
+} from "./postgrest-retry.ts";
 import {
   MOCK_CVE_MATCHES,
   MOCK_DAILY_STATS,
@@ -635,9 +640,6 @@ export async function getOverviewData(): Promise<OverviewData> {
   if (recentRes.error) throw new Error(`public_events recent query failed: ${recentRes.error.message}`);
   if (statusRes.error) throw new Error(`public_sensor_status_events query failed: ${statusRes.error.message}`);
   if (sampleRes.error) throw new Error(`public_events sample query failed: ${sampleRes.error.message}`);
-  if (sampleCountRes.error) {
-    throw new Error(`public_events sample count failed: ${sampleCountRes.error.message}`);
-  }
   if (firstSeenRes.error) throw new Error(`public_observed_patterns query failed: ${firstSeenRes.error.message}`);
   if (cveMatchesRes.error) throw new Error(`public_event_cve_matches query failed: ${cveMatchesRes.error.message}`);
   if (vulnsRes.error) throw new Error(`public_vulnerabilities query failed: ${vulnsRes.error.message}`);
@@ -677,7 +679,6 @@ export async function getOverviewData(): Promise<OverviewData> {
     currentRows.map((row) => ({ bucketStart: row.bucket_start, eventCount: row.event_count })),
     nowMs,
   );
-  const sampleCount = sampleCountRes.count ?? sampleRows.length;
 
   const coverageGapIn24h =
     filterCoverageGapsInWindow(statusEvents, window24hStartMs, currentHourMs + HOUR_MS, nowMs).length > 0;
@@ -688,6 +689,14 @@ export async function getOverviewData(): Promise<OverviewData> {
   );
 
   const totalEvents24h = sumTrendBuckets(currentSeries);
+  // A timed-out exact count falls back to the hour rollup total (no pending
+  // events reported) instead of failing the page; other errors still throw.
+  const sampleCount = resolveWindowEventCount({
+    countRes: sampleCountRes,
+    aggregateTotal: totalEvents24h,
+    sampledEvents: sampleRows.length,
+    label: "public_events sample count",
+  });
   const rollupPendingEvents24h = Math.max(0, sampleCount - totalEvents24h);
   const comparisonReliable =
     aggregatePage.complete && !coverageGapIn24h && !coverageGapInPrior24h;
@@ -1183,19 +1192,27 @@ export async function getPaginatedEvents(options: {
     }),
     retryOnStatementTimeout(() => countQuery),
   ]);
-  const { data } = pageRes;
-  const error = pageRes.error ?? countRes.error;
-  const count = countRes.count;
-
-  if (error) throw new Error(`public_events paginated query failed: ${error.message}`);
-
-  const totalCount = count ?? 0;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  if (pageRes.error) throw new Error(`public_events paginated query failed: ${pageRes.error.message}`);
+  // The exact count scans every matching row and can pass the anon statement
+  // timeout on a slow database. The page rows are still valid, so show them
+  // with an unknown total instead of failing the page.
+  if (countRes.error && !isStatementTimeout(countRes.error)) {
+    throw new Error(`public_events paginated count failed: ${countRes.error.message}`);
+  }
+  const items = z.array(PublicEventSchema).parse(pageRes.data ?? []);
+  // Rows on this page prove at least offset + rows matches; an empty
+  // (out-of-range) page proves nothing, so keep the exact count.
+  const totalCount = countRes.error
+    ? null
+    : items.length > 0
+      ? Math.max(countRes.count ?? 0, offset + items.length)
+      : (countRes.count ?? 0);
+  const totalPages = totalCount === null ? null : Math.max(1, Math.ceil(totalCount / pageSize));
 
   return {
     sourceMode: "supabase",
-    items: z.array(PublicEventSchema).parse(data ?? []),
-    page: Math.min(requestedPage, totalPages),
+    items,
+    page: totalPages === null ? requestedPage : Math.min(requestedPage, totalPages),
     pageSize,
     totalCount,
     totalPages,
