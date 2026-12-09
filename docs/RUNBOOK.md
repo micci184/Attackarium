@@ -490,7 +490,9 @@ Active retention boundaries (no raw source IPs or raw payloads in Supabase):
 - **Publication-bound rollups (`observed_patterns`, `public_pattern_eligibility`,
   source context, `source_window_snapshot`):** Rebuilt by the first scheduled
   run after each UTC hour (when the publication cutoff advances); the other
-  15-minute runs only refresh event counts and signature daily counts. To
+  15-minute runs only refresh event counts and signature daily counts from
+  the start of the previous UTC day (older late deliveries are counted by
+  the next full run). To
   rebuild everything now, call
   `public.run_observation_maintenance(now(), <retention days>)` directly, with
   the same event retention the scheduled job uses (`30` unless it was raised),
