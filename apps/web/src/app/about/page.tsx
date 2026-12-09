@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import { PageHeader, Panel, PanelHeader } from "@/components/ui";
 
 export const metadata: Metadata = {
-  title: "About this data — Attackarium",
+  title: "About this data — Sweeetpot",
   description:
-    "What Attackarium observes, what it never publishes, how long data is kept, and how to reach the operator.",
+    "What Sweeetpot observes, what it never publishes, how long data is kept, and how to reach the operator.",
 };
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -82,7 +82,7 @@ export default function AboutPage() {
             rel="noopener noreferrer"
             className="rounded text-[#632ca6] underline hover:text-[#53238d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#632ca6]"
           >
-            Attackarium GitHub Security page
+            project GitHub Security page
           </a>
           . AWS infrastructure abuse notices are routed to the registered AWS account
           owner.

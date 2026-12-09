@@ -4,12 +4,12 @@ Last reviewed: 2026-11-22 (JST). Status: **One `us-east-1` sensor, Supabase, and
 
 ## 1. Product definition and primary goal
 
-**Attackarium** is a noncommercial threat-observability service that collects real
+**Sweeetpot** is a noncommercial threat-observability service that collects real
 unsolicited Internet probes and attack attempts on **operator-managed honeypots**,
 stores historical observations over time, and publishes sanitized trends via a
 login-free public web dashboard and an authenticated, read-only Remote MCP server.
 
-**Attackarium is not a vulnerability database.** Original observation telemetry is
+**Sweeetpot is not a vulnerability database.** Original observation telemetry is
 the primary dataset; CVE, CISA KEV, and FIRST EPSS provide supporting context to
 interpret observed patterns without claiming confirmed exploitation.
 
@@ -30,7 +30,7 @@ sensor (these do not block local development, documentation, or Issue organizati
 - [x] Confirm monthly budget target **40 USD**, one AWS Budget with email at 50/80/100%, and shared cost-allocation tags (ADR-020). Budgets do not stop spend.
 - [x] Confirm abuse handling uses the existing AWS account contact, and emergency response is the manual runbook in `docs/RUNBOOK.md` (ADR-021).
 - [x] Finalize retention: no raw IP or raw payload in Supabase; EC2 raw logs within 24 hours; sanitized events at least 30 days; daily aggregates at least 1 year (ADR-022, ADR-023).
-- [x] Select MIT for Attackarium source code only (ADR-024).
+- [x] Select MIT for Sweeetpot source code only (ADR-024).
 - [x] Owner explicitly approves AWS provisioning and public sensor exposure.
 
 **Done when:** the policy items above are documented and the owner explicitly

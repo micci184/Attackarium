@@ -54,7 +54,7 @@ export function evaluatePatchFreshness(
  * Active sensors only, with an exact count. PostgREST caps responses at
  * max_rows (1,000 in supabase/config.toml); a truncated response must fail the
  * check rather than silently skip a stale sensor. Supported fleet size: up to
- * 1,000 active sensors (Attackarium runs one).
+ * 1,000 active sensors (Sweeetpot runs one).
  */
 export async function fetchSensorPatchRows(
   supabaseUrl: string,

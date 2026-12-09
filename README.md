@@ -1,11 +1,15 @@
-# Attackarium — Honeypot Observatory
+# Sweeetpot — Honeypot Observatory
+
+> Formerly **Attackarium**. Internal identifiers (sensor paths and units, AWS
+> tags, the Supabase project ID, the repository name, and the current domain)
+> still use `attackarium`; see ADR-031.
 
 A noncommercial threat-observability service that captures unsolicited Internet
 probes and attack attempts on operator-managed honeypots, stores historical
 observations over time, and publishes sanitized trends via a public Next.js
 dashboard and an authenticated, read-only Remote MCP server.
 
-**Attackarium is not a vulnerability database.** Original honeypot observations
+**Sweeetpot is not a vulnerability database.** Original honeypot observations
 are the primary dataset; CVE, CISA KEV, and FIRST EPSS provide supporting context
 to help interpret observed patterns without claiming confirmed exploitation.
 
@@ -17,7 +21,7 @@ to help interpret observed patterns without claiming confirmed exploitation.
 ## Product principles
 
 - **Operator-managed sensors only:** Sensors are deployed and managed exclusively
-  by Attackarium operators on **AWS EC2 in `us-east-1` (N. Virginia)** (user-contributed sensors such as the
+  by Sweeetpot operators on **AWS EC2 in `us-east-1` (N. Virginia)** (user-contributed sensors such as the
   GreyNoise Project Swarm model are out of scope).
 - **Public dashboard without login:** General viewers can inspect sanitized
   observations, 30-day trends, protocol/pattern breakdowns, and sensor health
@@ -90,7 +94,7 @@ docs/IMPLEMENTATION_PLAN.md  Phase 0 / Phase 1 / Phase 2 MVP plan, 30-day evalua
 docs/CURSOR_SETUP.md         Official Vercel/Supabase Skills for Cursor
 docs/DATA_MODEL.md           Tables, retention separation & data minimization
 docs/SECURITY.md             Threat model, deployment gates & operational monitoring
-docs/DECISIONS.md            Architecture decision log (ADR-001 through ADR-030)
+docs/DECISIONS.md            Architecture decision log (ADR-001 through ADR-031)
 docs/RUNBOOK.md              Manual abuse check and emergency stop procedure
 ```
 
@@ -106,7 +110,7 @@ docs/RUNBOOK.md              Manual abuse check and emergency stop procedure
 
 ## License
 
-Attackarium source code in this repository is released under the [MIT License](LICENSE).
+Sweeetpot source code in this repository is released under the [MIT License](LICENSE).
 
 MIT does not cover observation data collected by the honeypots, third-party
 CVE / CISA KEV / FIRST EPSS feeds (those keep their own terms), API keys,

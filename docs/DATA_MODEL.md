@@ -1,6 +1,6 @@
 # Data model and lifecycle
 
-PostgreSQL schema specification for Attackarium (initial migrations checked into
+PostgreSQL schema specification for Sweeetpot (initial migrations checked into
 `supabase/migrations/`; **not yet applied to a hosted production database**).
 All timestamps are `timestamptz` UTC; UI converts to JST for display.
 The first operator-managed sensor is planned for AWS **`us-east-1` (N. Virginia)**

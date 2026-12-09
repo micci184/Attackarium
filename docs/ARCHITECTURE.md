@@ -2,11 +2,11 @@
 
 ## 1. Context
 
-Attackarium is a noncommercial **threat-observability service** that collects
+Sweeetpot is a noncommercial **threat-observability service** that collects
 real unsolicited probes and attack attempts from operator-managed honeypots,
 retains historical observations over time, and publishes sanitized trends.
 
-**Attackarium is not a vulnerability database.** Original observation telemetry
+**Sweeetpot is not a vulnerability database.** Original observation telemetry
 is the primary product; CVE, CISA KEV, and FIRST EPSS provide supporting context
 to interpret observed traffic without claiming confirmed exploitation or
 representing global Internet attack volume.

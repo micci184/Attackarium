@@ -188,7 +188,7 @@ export function createAttackariumMcpHandler(
     },
     {
       serverInfo: {
-        name: "attackarium-mcp",
+        name: "sweeetpot-mcp",
         version: "0.1.0",
       },
     },

@@ -21,7 +21,7 @@ only which address is looked up, never the file.
    (Lightsail evaluation is closed) running OpenCanary + dedicated HTTP/HTTPS collector on one
    isolated VM in **US East (N. Virginia), `us-east-1`** (ADR-018, ADR-019): `t3a.small`,
    standard CPU credits, Ubuntu Server LTS, encrypted gp3 20 GiB, one public IPv4, on the
-   existing AWS account. Tag resources so Attackarium spend can be separated. One AWS Budget
+   existing AWS account. Tag resources so Sweeetpot spend can be separated. One AWS Budget
    emails at 50/80/100% of the **40 USD** monthly target. **AWS Budgets does not stop the
    instance or enforce the cap.** Abuse mail goes to the existing AWS account contact.
    Emergency action is the manual procedure in `docs/RUNBOOK.md` (stop, do not terminate).
@@ -94,7 +94,7 @@ only which address is looked up, never the file.
 ## Public surfaces as a sensor-identification oracle (#88)
 
 The sensor IP is not secret (every scanner that reaches it knows it); the asset
-is the **link between an IP and Attackarium**. Anyone could send a unique marker
+is the **link between an IP and Sweeetpot**. Anyone could send a unique marker
 to a suspected IP and look for it here. Controls live in the `security_barrier`
 public views (migration `20261128000005`), so the dashboard, Remote MCP, and any
 direct `anon` REST read get the same data:
@@ -162,7 +162,7 @@ argument in `run_observation_maintenance`).
 
 - Do not reveal passwords, session tokens, plaintext source IPs, user identifiers, or raw attack payloads.
 - Label origin by approximate region/ASN cautiously; IP-derived country can be inaccurate.
-- Clearly state that Attackarium measures **unsolicited attempts observed on operator-managed sensors**,
+- Clearly state that Sweeetpot measures **unsolicited attempts observed on operator-managed sensors**,
   not confirmed exploitation or global Internet attack volume.
 - Do not automatically name or accuse source IP owners as attackers.
 - Explicitly separate zero-observation periods from sensor outages/collection gaps.

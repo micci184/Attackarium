@@ -1,6 +1,6 @@
 # HTTP Collector Signature Detection Coverage & Limitations
 
-Attackarium inspects bounded HTTP request data inside `sensors/http-collector/signatures.py`
+Sweeetpot inspects bounded HTTP request data inside `sensors/http-collector/signatures.py`
 **before** raw bodies and non-allowlisted headers are discarded. Every detection is stored
 as structured, sanitized metadata under `attack_events.metadata.signature_detections` and
 feeds downstream persistence and on-demand NVD caching in `jobs/cve-matching`.
