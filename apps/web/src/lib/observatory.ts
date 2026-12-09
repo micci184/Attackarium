@@ -1200,7 +1200,13 @@ export async function getPaginatedEvents(options: {
     throw new Error(`public_events paginated count failed: ${countRes.error.message}`);
   }
   const items = z.array(PublicEventSchema).parse(pageRes.data ?? []);
-  const totalCount = countRes.error ? null : Math.max(countRes.count ?? 0, offset + items.length);
+  // Rows on this page prove at least offset + rows matches; an empty
+  // (out-of-range) page proves nothing, so keep the exact count.
+  const totalCount = countRes.error
+    ? null
+    : items.length > 0
+      ? Math.max(countRes.count ?? 0, offset + items.length)
+      : (countRes.count ?? 0);
   const totalPages = totalCount === null ? null : Math.max(1, Math.ceil(totalCount / pageSize));
 
   return {
