@@ -62,6 +62,10 @@ select (t.o at time zone 'UTC')::date, 'narrow-test-rule', '1', 'observed', '', 
 from t_clock t
 on conflict do nothing;
 
+-- A detection on the recent event: the between-cutoff run must count it.
+insert into public.detections (event_id, rule_id, rule_version, classification, confidence)
+values ('d6000000-0000-4000-8000-000000000004', 'narrow-test-rule', '1', 'observed', 0.5);
+
 select public.run_scheduled_observation_maintenance();
 
 do $$
@@ -73,6 +77,7 @@ declare
   v_old_day bigint;
   v_old_stats bigint;
   v_old_signature bigint;
+  v_recent_signature bigint;
 begin
   select pg_catalog.sum(a.event_count) into v_recent_hour
   from public.event_aggregates a, t_clock t
@@ -111,6 +116,13 @@ begin
     raise exception 'between-cutoff run rebuilt signature days before the previous UTC day (got %)',
       v_old_signature;
   end if;
+
+  select s.event_count into v_recent_signature
+  from public.signature_daily_counts s, t_clock t
+  where s.rule_id = 'narrow-test-rule' and s.date_utc = (t.c at time zone 'UTC')::date;
+  if v_recent_signature is distinct from 1 then
+    raise exception 'between-cutoff run did not rebuild recent signature counts (got %)', v_recent_signature;
+  end if;
 end $$;
 
 -- 3. The cutoff advances: the full run rebuilds the whole 8-day window.
@@ -134,7 +146,10 @@ begin
   if v_old_hour is distinct from 2 or v_old_stats is distinct from 2 then
     raise exception 'full run did not rebuild the 8-day window (hour %, daily_stats %)', v_old_hour, v_old_stats;
   end if;
-  if exists (select 1 from public.signature_daily_counts where rule_id = 'narrow-test-rule') then
+  if exists (
+    select 1 from public.signature_daily_counts s, t_clock t
+    where s.rule_id = 'narrow-test-rule' and s.date_utc = (t.o at time zone 'UTC')::date
+  ) then
     raise exception 'full run kept a signature row with no detections behind it';
   end if;
 end $$;
