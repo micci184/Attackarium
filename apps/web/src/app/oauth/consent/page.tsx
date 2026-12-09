@@ -65,7 +65,7 @@ export default async function OAuthConsentPage({
         </p>
         <p className="mt-2 text-xs text-slate-500">
           Signing in with Google or GitHub stores account metadata (such as your
-          email address) in Supabase Auth. Attackarium does not collect
+          email address) in Supabase Auth. Sweeetpot does not collect
           additional profile PII.
         </p>
 
@@ -119,7 +119,7 @@ export default async function OAuthConsentPage({
         Authorize {authDetails.client.name}
       </h1>
       <p className="mt-2 text-sm text-slate-600">
-        This MCP client is requesting read-only access to sanitized Attackarium
+        This MCP client is requesting read-only access to sanitized Sweeetpot
         observatory aggregates.
       </p>
 

@@ -6,7 +6,7 @@ import { TimezoneProvider } from "@/components/timezone-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Attackarium — Threat Observatory",
+  title: "Sweeetpot — Threat Observatory",
   description:
     "Noncommercial threat observatory publishing sanitized honeypot telemetry and trends.",
 };
@@ -47,7 +47,7 @@ export default function RootLayout({
                 <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-2">
                   <span>
                     <span translate="no" className="font-semibold text-slate-800">
-                      Attackarium
+                      Sweeetpot
                     </span>{" "}
                     — Noncommercial Threat Observatory
                   </span>

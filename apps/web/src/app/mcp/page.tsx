@@ -61,7 +61,7 @@ export default async function McpPage({
   const cursorConfigSnippet = JSON.stringify(
     {
       mcpServers: {
-        attackarium: {
+        sweeetpot: {
           url: mcpEndpointUrl,
         },
       },
@@ -132,7 +132,7 @@ export default async function McpPage({
         </h1>
         <p className="mt-1 text-sm text-slate-600">
           Authenticated, read-only Streamable HTTP MCP access to sanitized
-          Attackarium aggregates.
+          Sweeetpot aggregates.
         </p>
       </header>
 
@@ -231,7 +231,7 @@ export default async function McpPage({
             <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
               Data notice: Signing in with Google or GitHub stores account
               metadata (such as your email address) inside Supabase Auth.
-              Attackarium does not collect additional profile fields (name,
+              Sweeetpot does not collect additional profile fields (name,
               address, or phone number) and does not log MCP prompts or auth
               tokens.
             </p>

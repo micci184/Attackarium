@@ -1,10 +1,10 @@
-# Agent instructions — Attackarium (Honeypot Observatory)
+# Agent instructions — Sweeetpot (Honeypot Observatory)
 
 These instructions apply throughout this repository, including Cursor Agent.
 
 ## Project objective
 
-Build **Attackarium**, a **noncommercial, low-cost attack observatory** that captures
+Build **Sweeetpot**, a **noncommercial, low-cost attack observatory** that captures
 real unsolicited Internet probes and attack attempts on operator-managed honeypots
 and publishes sanitized observations and trends over time:
 
@@ -19,7 +19,7 @@ and publishes sanitized observations and trends over time:
 - **Public Next.js dashboard on Vercel** (no login required for general viewers)
   and a **read-only Remote MCP server on Vercel Functions** (`mcp-handler`,
   Streamable HTTP, authenticated with Supabase Auth OAuth 2.1 + PKCE).
-- **Attackarium is not a vulnerability database.** CVE, CISA KEV, and FIRST EPSS
+- **Sweeetpot is not a vulnerability database.** CVE, CISA KEV, and FIRST EPSS
   serve as supporting context to interpret original observation data. Never claim
   that an observed request successfully exploited a vulnerability.
 - **AI prepares draft daily analysis** from sanitized evidence for mandatory human
@@ -32,7 +32,7 @@ and publishes sanitized observations and trends over time:
 3. `docs/IMPLEMENTATION_PLAN.md` — Phase 0 gate, Phase 1 / Phase 2 MVP scope, 30-day evaluation, and non-goals.
 4. `docs/SECURITY.md` — deployment gates and hostile-input threat model.
 5. `docs/DATA_MODEL.md` — tables, private data, RLS, retention, and indexes.
-6. `docs/DECISIONS.md` — architecture decision log (`ADR-001`–`ADR-030`). Provisioning still needs explicit approval.
+6. `docs/DECISIONS.md` — architecture decision log (`ADR-001`–`ADR-031`). Provisioning still needs explicit approval.
 
 **Repository status:** Phase 1 collection is live on one operator-managed EC2
 sensor in `us-east-1` (N. Virginia), with Supabase storage and a public Vercel

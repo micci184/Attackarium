@@ -7,7 +7,7 @@ email does not stop the instance. Do not create resources from this document.
 
 ## Abuse and security mail
 
-Attackarium does not operate a dedicated abuse ticketing system or mailbox in
+Sweeetpot does not operate a dedicated abuse ticketing system or mailbox in
 MVP (ADR-023). AWS security and abuse notifications arrive at the email address
 registered on the existing AWS account, and public security inquiries are
 directed to the GitHub repository Security page.
@@ -458,7 +458,7 @@ Rollback: `sudo systemctl disable --now https-collector`, remove `443` from the
 
 ## Sensor IP rotation (identification response, #88)
 
-If the link between the sensor's public IP and Attackarium is suspected (for
+If the link between the sensor's public IP and Sweeetpot is suspected (for
 example many distinct sources repeatedly sending the same unique path, or
 signs of targeted probing), rotate the Elastic IP. Operator approval required.
 
@@ -754,7 +754,7 @@ cost near zero and avoid duplicating operational infrastructure before the
 - **Future adoption criteria:** Enable scheduled offsite backups (e.g.,
   encrypted `pg_dump` of aggregate tables or Supabase Pro PITR) if any of the
   following occur:
-  1. The 30-day MVP evaluation (`#34`) succeeds and Attackarium transitions to
+  1. The 30-day MVP evaluation (`#34`) succeeds and Sweeetpot transitions to
      long-term public service.
   2. Historical aggregates represent > 90 days of irreplaceable longitudinal
      trend data or > 100 MB of unique observations.
