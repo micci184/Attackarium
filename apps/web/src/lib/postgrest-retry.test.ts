@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isStatementTimeout, readNewestFirst, retryOnStatementTimeout } from "./postgrest-retry.ts";
+import {
+  isStatementTimeout,
+  readNewestFirst,
+  resolveWindowEventCount,
+  retryOnStatementTimeout,
+} from "./postgrest-retry.ts";
 
 type Result = { data: number | null; error: { code?: string; message: string } | null };
 
@@ -101,5 +106,49 @@ describe("readNewestFirst", () => {
     });
     assert.equal(res.error?.message, "boom");
     assert.equal(n, 2);
+  });
+});
+
+describe("resolveWindowEventCount", () => {
+  const label = "public_events trends count";
+
+  it("uses the aggregate total when no count was read", () => {
+    assert.equal(resolveWindowEventCount({ countRes: null, aggregateTotal: 154306, sampledEvents: 500, label }), 154306);
+  });
+
+  it("falls back to the aggregate total when the count timed out", () => {
+    assert.equal(
+      resolveWindowEventCount({
+        countRes: { count: null, error: timeout },
+        aggregateTotal: 21000,
+        sampledEvents: 500,
+        label,
+      }),
+      21000,
+    );
+  });
+
+  it("never reports fewer events than were sampled", () => {
+    assert.equal(resolveWindowEventCount({ countRes: null, aggregateTotal: 3, sampledEvents: 5, label }), 5);
+  });
+
+  it("uses the exact count when it succeeded", () => {
+    assert.equal(
+      resolveWindowEventCount({ countRes: { count: 21042, error: null }, aggregateTotal: 21000, sampledEvents: 500, label }),
+      21042,
+    );
+  });
+
+  it("throws other count errors with the label", () => {
+    assert.throws(
+      () =>
+        resolveWindowEventCount({
+          countRes: { count: null, error: { code: "42501", message: "permission denied" } },
+          aggregateTotal: 0,
+          sampledEvents: 0,
+          label,
+        }),
+      /public_events trends count failed: permission denied/,
+    );
   });
 });

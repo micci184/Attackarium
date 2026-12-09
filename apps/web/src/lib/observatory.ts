@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { readNewestFirst, retryOnStatementTimeout } from "./postgrest-retry.ts";
+import { readNewestFirst, resolveWindowEventCount, retryOnStatementTimeout } from "./postgrest-retry.ts";
 import {
   MOCK_CVE_MATCHES,
   MOCK_DAILY_STATS,
@@ -903,14 +903,19 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
         nowMs,
         needed: SAMPLE_EVENT_LIMIT,
       }),
-      retryOnStatementTimeout(() =>
-        client
-          .from("public_events")
-          .select("id", { count: "exact" })
-          .gte("observed_at", sinceIso)
-          .lt("observed_at", cutoffIso)
-          .limit(1),
-      ),
+      // 7d/30d take the event total from daily_stats: an exact count over
+      // public_events scans every row in the window and can pass the anon
+      // statement timeout. 24h keeps the exact count to report rollup lag.
+      period === "24h"
+        ? retryOnStatementTimeout(() =>
+            client
+              .from("public_events")
+              .select("id", { count: "exact" })
+              .gte("observed_at", sinceIso)
+              .lt("observed_at", cutoffIso)
+              .limit(1),
+          )
+        : Promise.resolve(null),
       client.from("public_sensors").select("id", { count: "exact", head: true }),
       fetchFirstObservedHour(client),
       client
@@ -933,7 +938,6 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     ]);
 
     if (eventsRes.error) throw new Error(`public_events trends query failed: ${eventsRes.error.message}`);
-    if (eventsCountRes.error) throw new Error(`public_events trends count failed: ${eventsCountRes.error.message}`);
     if (sensorsRes.error) throw new Error(`public_sensors count failed: ${sensorsRes.error.message}`);
     if (statusRes.error) throw new Error(`public_sensor_status_events query failed: ${statusRes.error.message}`);
     if (cveMatchesRes.error) throw new Error(`public_event_cve_matches trends query failed: ${cveMatchesRes.error.message}`);
@@ -947,7 +951,15 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
     cveMatches = z.array(PublicEventCveMatchSchema).parse(cveMatchesRes.data ?? []);
     vulnerabilities = z.array(PublicVulnerabilitySchema).parse(vulnsRes.data ?? []);
     registeredSensorCount = sensorsRes.count ?? 0;
-    eventMatchCount = eventsCountRes.count ?? recentEvents.length;
+    eventMatchCount = resolveWindowEventCount({
+      countRes: eventsCountRes,
+      aggregateTotal:
+        period === "24h"
+          ? hourAggregates.reduce((sum, row) => sum + row.event_count, 0)
+          : dailyStats.reduce((sum, row) => sum + row.event_count, 0),
+      sampledEvents: recentEvents.length,
+      label: "public_events trends count",
+    });
     historyStartedAt = earliestTimestamp([
       firstObservedHour,
       dailyStats[0] ? `${dailyStats[0].date_utc}T00:00:00.000Z` : null,

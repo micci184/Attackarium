@@ -60,3 +60,28 @@ export async function readNewestFirst<T extends PostgrestRowsResult>(options: {
   const floorIso = floorMs === null ? null : new Date(floorMs).toISOString();
   return retryOnStatementTimeout(() => run(floorIso));
 }
+
+type PostgrestCountResult = PostgrestLikeResult & { count: number | null };
+
+/**
+ * Events in a trends window. Exact counts over public_events scan every row in
+ * the window and can pass the anon statement timeout on a slow database, so:
+ * - without a count read (7d/30d), the aggregate total is the count;
+ * - a count read that timed out (even after its retry) falls back to the
+ *   aggregate total instead of failing the page;
+ * - any other count error is thrown.
+ * The result never drops below the number of sampled events already read.
+ */
+export function resolveWindowEventCount(options: {
+  countRes: PostgrestCountResult | null;
+  aggregateTotal: number;
+  sampledEvents: number;
+  label: string;
+}): number {
+  const { countRes, aggregateTotal, sampledEvents, label } = options;
+  if (countRes === null || isStatementTimeout(countRes.error)) {
+    return Math.max(aggregateTotal, sampledEvents);
+  }
+  if (countRes.error) throw new Error(`${label} failed: ${countRes.error.message}`);
+  return countRes.count ?? sampledEvents;
+}
