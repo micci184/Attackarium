@@ -577,6 +577,20 @@ export function attackCategoryLabel(category: AttackCategory | null | undefined)
   return CATEGORY_LABELS[category];
 }
 
+/**
+ * Whether the explorer offers a next page. With an unknown total (the count
+ * timed out) a full page is the only hint that more rows may follow.
+ */
+export function explorerHasNextPage(result: {
+  page: number;
+  pageSize: number;
+  totalPages: number | null;
+  itemCount: number;
+}): boolean {
+  if (result.totalPages === null) return result.itemCount >= result.pageSize;
+  return result.page < result.totalPages;
+}
+
 export function parseEventPeriod(value: string | undefined): EventPeriodFilter {
   if (value === "24h" || value === "7d" || value === "30d") return value;
   return "all";

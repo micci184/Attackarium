@@ -62,4 +62,18 @@ end $$;
 
 reset role;
 
+-- attack_events is vacuumed after a small share of inserts, so index-only
+-- counts through public_events stay index-only.
+do $$
+declare
+  v_options text[];
+begin
+  select c.reloptions into v_options
+  from pg_catalog.pg_class c
+  where c.oid = 'public.attack_events'::regclass;
+  if not ('autovacuum_vacuum_insert_scale_factor=0.02' = any (coalesce(v_options, '{}'))) then
+    raise exception 'attack_events insert vacuum scale factor not set: %', v_options;
+  end if;
+end $$;
+
 rollback;
