@@ -83,5 +83,5 @@ export function resolveWindowEventCount(options: {
     return Math.max(aggregateTotal, sampledEvents);
   }
   if (countRes.error) throw new Error(`${label} failed: ${countRes.error.message}`);
-  return countRes.count ?? sampledEvents;
+  return Math.max(countRes.count ?? sampledEvents, sampledEvents);
 }

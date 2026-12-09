@@ -1061,7 +1061,9 @@ export async function getTrendsData(period: TrendPeriod = "7d"): Promise<TrendsD
       ...windowEvents.map((event) => event.received_at),
     ]),
     registeredSensorCount,
-    isEventSampled: eventMatchCount > windowEvents.length,
+    // A full sample page may omit rows even when the total (an aggregate
+    // estimate for 7d/30d) lags behind it, so a capped read always counts.
+    isEventSampled: eventMatchCount > windowEvents.length || recentEvents.length >= SAMPLE_EVENT_LIMIT,
     coverageGaps,
     protocolTotals: Array.from(protocolMap.entries())
       .map(([protocol, count]) => ({ protocol, count }))

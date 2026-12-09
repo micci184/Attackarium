@@ -139,6 +139,13 @@ describe("resolveWindowEventCount", () => {
     );
   });
 
+  it("keeps the sampled floor when a successful count read fewer rows", () => {
+    assert.equal(
+      resolveWindowEventCount({ countRes: { count: 3, error: null }, aggregateTotal: 0, sampledEvents: 5, label }),
+      5,
+    );
+  });
+
   it("throws other count errors with the label", () => {
     assert.throws(
       () =>
